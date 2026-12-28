@@ -1,0 +1,5 @@
+{
+  "clima": { "latitud": -31.4, "longitud": -64.2 },
+  "musica": { "programas": ["Spotify"] },
+  "sin_mostrar": ["Privado"]
+}

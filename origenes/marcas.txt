@@ -1,0 +1,28 @@
+# De qué sitio es un código, para ponerle su ícono: dominio, cómo se nombra en un mensaje (con = si hay que respetar las mayúsculas) y desde qué otros dominios escribe.
+# Un mail de un sitio que no está acá usa el ícono de su dominio; un mensaje, el de la app por donde llegó.
+# Si el que da Google no sirve, se deja el bueno acá al lado con el nombre del dominio.
+google.com	Google, YouTube, Gmail	youtube.com
+github.com	GitHub
+meta.com	=Meta
+instagram.com	Instagram, =Meta
+facebook.com	Facebook, =Meta	facebookmail.com
+whatsapp.com	WhatsApp
+tiktok.com	TikTok
+telegram.org	Telegram
+x.com	Twitter, =X	twitter.com
+microsoft.com	Microsoft, Outlook, Xbox	live.com, microsoftonline.com
+apple.com	=Apple, iCloud	icloud.com
+amazon.com	Amazon
+paypal.com	PayPal
+mercadopago.com.ar	Mercado Pago, MercadoPago	mercadopago.com
+mercadolibre.com.ar	Mercado Libre, MercadoLibre	mercadolibre.com
+uber.com	Uber
+airbnb.com	Airbnb
+spotify.com	Spotify
+netflix.com	Netflix
+discord.com	Discord
+reddit.com	Reddit	redditmail.com
+linkedin.com	LinkedIn
+steampowered.com	Steam
+epicgames.com	Epic Games
+adobe.com	Adobe
