@@ -77,19 +77,23 @@ impl Voz {
     }
 }
 
+/// Por dónde se le dicen las cosas: el número de la llamada, si es una, y el renglón.
+pub type Cola = Sender<(u32, String)>;
+
 /// Se prende cuando se le pide algo, y se va solo cuando hace rato que nadie lo llama.
 #[derive(Default)]
 struct Motor {
-    cola: Option<Sender<(u32, String)>>,
+    cola: Option<Cola>,
     voz: Arc<Voz>,
     /// Cuántas veces se lo llamó: lo que cuente de una llamada anterior ya no importa.
     llamada: u32,
 }
 impl Motor {
-    fn llamar(&mut self, oye: bool, diciendolo: bool) {
+    /// `che`: a qué hora terminó de decir «che», si lo llamó así.
+    fn llamar(&mut self, oye: bool, che: u64) {
         self.llamada += 1;
         let n = self.llamada;
-        self.encolar(n, cosa! { "que" => "llamar", "oye" => oye, "n" => n, "che" => diciendolo });
+        self.encolar(n, cosa! { "que" => "llamar", "oye" => oye, "n" => n, "che" => che });
     }
     fn mandar(&mut self, que: Json) {
         self.encolar(0, que);
@@ -124,6 +128,7 @@ fn llevar(llega: Receiver<(u32, String)>, voz: Arc<Voz>) {
             fue
         });
         if !fue {
+            nombre::devolver();
             avisar(|i| i.de_che(cosa! { "que" => "dice", "t" => "No arranca" }));
         }
     }
@@ -206,100 +211,35 @@ impl Cuerda {
 
 // --- lo que se dicen ---
 
-/// Lo que hay atrás, en un pedazo de pantalla: su color, cuán claro es y cuán liso, de 0 a 1. Una página o una app es lisa aunque tenga letras; una foto no.
-#[derive(Clone, Copy, Debug)]
-pub struct DeAtras {
-    tinte: [f32; 3],
-    claro: f32,
-    liso: f32,
-    /// Cuánto molesta para leer algo encima: un fondo pelado, nada; letras o una foto, todo.
-    molesta: f32,
-}
-impl DeAtras {
-    pub fn de(puntos: &[u32]) -> DeAtras {
-        if puntos.is_empty() {
-            return DeAtras { tinte: [12., 12., 14.], claro: 0., liso: 1., molesta: 0. };
-        }
-        let color = |x: u32| [(x >> 16 & 255) as f32, (x >> 8 & 255) as f32, (x & 255) as f32];
-        let luz = |c: [f32; 3]| (0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]) / 255.;
-        let cual = |x: u32| ((luz(color(x)) * 16.) as usize).min(15);
-        let mut cuantos = [0usize; 16];
-        puntos.iter().for_each(|x| cuantos[cual(*x)] += 1);
-        // El tono que más se repite es el del fondo; lo demás son letras.
-        let m = (0..16).rev().max_by_key(|i| cuantos[*i]).unwrap();
-        let mut suma = [0f64; 3];
-        puntos.iter().filter(|x| cual(**x) == m).for_each(|x| (0..3).for_each(|i| suma[i] += color(*x)[i] as f64));
-        let tinte = suma.map(|s| (s / cuantos[m] as f64) as f32);
-        let junto = cuantos[m] + if m > 0 { cuantos[m - 1] } else { 0 } + if m < 15 { cuantos[m + 1] } else { 0 };
-        let n = puntos.len() as f32;
-        let liso = ((junto as f32 / n - 0.5) / 0.2).clamp(0., 1.);
-        let todo = puntos.iter().map(|x| luz(color(*x)) as f64).sum::<f64>() as f32 / n;
-        DeAtras { tinte, claro: todo * (1. - liso) + luz(tinte) * liso, liso, molesta: ((1. - junto as f32 / n - 0.01) / 0.05).clamp(0., 1.) }
-    }
-    /// El color que lo tapa sin que se note. En una foto es más oscuro, o más claro, que ella.
-    fn velo(&self, oscura: bool) -> [f32; 3] {
-        let (k, hasta) = (if self.liso > 0.5 { 0. } else { 0.6 }, if oscura { 255. } else { 0. });
-        self.tinte.map(|x| x + (hasta - x) * k)
-    }
-}
-fn de_color(c: [f32; 3]) -> Tinta {
-    let c = c.map(|x| x.round() as u32);
-    Tinta(0xFF << 24 | c[0] << 16 | c[1] << 8 | c[2])
-}
-
-/// Lo mismo de a pedacitos, de toda la columna: cada renglón se fija en lo que tapa él.
-#[derive(Default)]
-struct Atras {
-    son: Vec<DeAtras>,
-}
-impl Atras {
-    const POR: (usize, usize) = (12, 21);
-    const LUGAR: Marco = Marco::nuevo(COSTADO, TECHO, ANCHO - 2. * COSTADO, PISO - TECHO);
-    /// `ancho`: cuántos puntos tiene cada fila.
-    fn de(puntos: &[u32], ancho: usize) -> Atras {
-        let (nx, ny) = Self::POR;
-        let alto = puntos.len() / ancho.max(1);
-        if alto < ny || ancho < nx {
-            return Atras::default();
-        }
-        let una = |i: usize| {
-            let (x, y) = (i % nx, i / nx);
-            let v: Vec<u32> = (y * alto / ny..(y + 1) * alto / ny).flat_map(|f| &puntos[f * ancho + x * ancho / nx..f * ancho + (x + 1) * ancho / nx]).copied().collect();
-            DeAtras::de(&v)
-        };
-        Atras { son: (0..nx * ny).map(una).collect() }
-    }
-    /// Los que toca ese marco, y cuánto de cada uno.
-    fn en(&self, m: Marco) -> impl Iterator<Item = (&DeAtras, f32)> {
-        let (nx, ny) = Self::POR;
-        let (w, h) = (Self::LUGAR.w / nx as f32, Self::LUGAR.h / ny as f32);
-        let junta = |a: f32, b: f32, de: f32, mide: f32| ((b.min(de + mide) - a.max(de)) / mide).max(0.);
-        self.son.iter().enumerate().map(move |(i, c)| (c, junta(m.x, m.der(), Self::LUGAR.x + (i % nx) as f32 * w, w) * junta(m.y, m.aba(), Self::LUGAR.y + (i / nx) as f32 * h, h))).filter(|x| x.1 > 0.)
-    }
-}
-
 const RENGLON: f32 = 29.;
 /// De lo que se dijeron, cuánto queda a mano para cuando se levanta.
 const GUARDA: usize = 24;
 const DE_LOS_DICHOS: Letra = letra(22.).de_alto(RENGLON).fina();
 /// Lo que separa dos cosas del mismo, y lo que uno dijo de lo que dijo el otro.
-const ENTRE_DICHOS: f32 = 9.;
-const ENTRE_LOS_DOS: f32 = 19.;
-/// Cuánto se ve lo último y cuánto lo de antes; y los renglones: cuántos se leen del todo y en cuántos se apaga. Con el mouse encima brilla todo, sube un
-/// poco y se ve el doble para arriba.
-const BRILLO: (f32, f32) = (0.94, 0.78);
-const SE_LEE: (f32, f32) = (1., 9.);
-const SE_VA: (f32, f32) = (9.5, 20.);
+const ENTRE_DICHOS: f32 = 16.;
+const ENTRE_LOS_DOS: f32 = 23.;
+/// Cada cosa va en su globo, del color de la barra: se lee igual sobre lo que sea, y lo de alrededor queda como estaba. Lo que le sobra a la letra a los lados y arriba, y lo
+/// redondo que es.
+const GLOBO: (f32, f32) = (14., 6.);
+const REDONDO: f32 = 18.;
+/// Cuántos renglones se ven, y en cuántos de arriba se va. La letra se apaga de a poco: a los `LEJOS` renglones de lo último queda así de tenue. Con el mouse encima brilla todo, sube un poco
+/// y se ve mucho más para arriba.
+const SE_VE: (f32, f32) = (7.5, 20.);
+const SE_VA: f32 = 2.5;
+const LEJOS: (f32, f32) = (6., 0.38);
 const SUBE: f32 = 7.;
-/// Lo que hay a cada lado de la columna, lo que asoma la niebla, y lo que a cada uno le queda libre del lado del otro.
-const COSTADO: f32 = A_LA_CAJA + 20.;
-const ASOMO: f32 = 36.;
+/// Con la rueda se corre ahí mismo: cuánto por clic, y a los cuántos segundos de sacar el mouse vuelve a lo último. Una vuelta que llegó arriba no sigue de largo: la charla entera la abre
+/// otra, que arranque después de esto.
+const POR_CLIC: f32 = 3. * RENGLON;
+const VUELVE: f32 = 2.5;
+const OTRA_VUELTA: u64 = 300;
+/// Lo que a cada uno le queda libre del lado del otro, y lo que mide un renglón.
 const SANGRIA: f32 = 60.;
-const COLUMNA: f32 = ANCHO - 2. * COSTADO - SANGRIA;
+const COLUMNA: f32 = CAJA - 2. * GLOBO.0 - SANGRIA;
 /// Dónde empieza la caja, dónde termina lo escrito y desde dónde ya no se ve.
 const DE_LA_CAJA: f32 = ALTO - ENTRE - MUELLE;
-const PISO: f32 = DE_LA_CAJA - 19.;
-const TECHO: f32 = PISO - (1. + SE_VA.1) * RENGLON;
+const PISO: f32 = DE_LA_CAJA - ENTRE - GLOBO.1;
+const TECHO: f32 = PISO - (1. + SE_VE.1) * RENGLON;
 
 fn curva(t: f32) -> f32 {
     let t = t.clamp(0., 1.);
@@ -388,8 +328,7 @@ fn colgar(l: &Letras, fotos: &[Muestra], hay: &Retratos, k: f32, (ancho, alto): 
     (v, ocupa)
 }
 impl Cuadro {
-    /// `velo`: lo que va atrás del pie, si flota.
-    fn dibujar(&self, l: &mut Lienzo, (x, y): (f32, f32), hay: &Retratos, a: f32, tinta: Tinta, velo: Option<Tinta>) {
+    fn dibujar(&self, l: &mut Lienzo, (x, y): (f32, f32), hay: &Retratos, a: f32) {
         let m = self.m.corrido(x, y);
         if m.h > 0. {
             let que = Que::C(Toca::Foto(self.ruta.clone()));
@@ -406,10 +345,7 @@ impl Cuadro {
         }
         if let Some(h) = &self.pie {
             let y = m.aba() + if m.h > 0. { 7. } else { 0. };
-            if let Some(v) = velo {
-                l.cosa(Cosa::Halo(m.x + 2., y, h.clone(), v.al(a)));
-            }
-            l.cosa(Cosa::Texto(m.x + 2., y, h.clone(), tinta.al(a)));
+            l.cosa(Cosa::Texto(m.x + 6., y, h.clone(), SUAVE.al(a)));
         }
     }
 }
@@ -432,6 +368,8 @@ struct Dicho {
     fotos: Vec<Muestra>,
     cuadros: Vec<Cuadro>,
     alto: f32,
+    /// Lo que va midiendo su globo, cuánto se ve, y dónde empieza lo escrito.
+    an: f32,
     al: f32,
     ve: f32,
     brillo: f32,
@@ -441,9 +379,43 @@ impl Dicho {
     fn alto(&self) -> f32 {
         if self.fotos.is_empty() { self.hasta as f32 * RENGLON } else { self.alto }
     }
+    fn ancho(&self) -> f32 {
+        let renglones = self.lugares.iter().take(self.hasta as usize).map(|r| r.2);
+        let fotos = self.cuadros.iter().map(|c| c.m.der().max(c.pie.as_ref().map_or(0., |p| c.m.x + 12. + p.w)));
+        renglones.chain(fotos).fold(0., f32::max).ceil()
+    }
+    /// En su globo, que crece desde abajo con lo suyo adentro. `alza`: cuánto se está mirando la charla. `techo`: ahí ya no se ve; el que sólo asoma el borde de abajo se va entero.
+    fn dibujar(&self, l: &mut Lienzo, y0: f32, alza: f32, techo: f32, hay: &Retratos) {
+        let (suyo, es_foto) = (self.id == 0, !self.fotos.is_empty());
+        let ve = self.ve * curva((self.arriba + self.al + GLOBO.1 - techo) / (SE_VA * RENGLON));
+        let (lado, punta, a) = (if es_foto { GLOBO.1 } else { GLOBO.0 }, if es_foto { PUNTA + GLOBO.1 } else { REDONDO }, ve * (self.brillo + (1. - self.brillo) * alza));
+        let w = self.an + 2. * lado;
+        let g = Marco::nuevo(if suyo { CAJA - w } else { 0. }, self.arriba.round() + y0 - GLOBO.1, w, self.al * self.ve + 2. * GLOBO.1);
+        l.caja(g, punta, if suyo { ELEGIDA } else { FONDO }.al(ve));
+        l.borde(g, punta, BORDE.al(ve));
+        l.recortado(g.con(-GLOBO.1 / 2.), 0., |l| {
+            let y = g.y + GLOBO.1;
+            if es_foto {
+                return self.cuadros.iter().for_each(|c| c.dibujar(l, (g.x + lado, y), hay, a));
+            }
+            let (x, tinta) = (if suyo { g.der() - lado - COLUMNA } else { lado }, if self.id < 0 { SUAVE } else { TEXTO });
+            let Some((cy, cx)) = self.corte else { return l.cosa(Cosa::Texto(x, y, self.letras.clone(), tinta.al(a))) };
+            // Lo que todavía no se oyó, más tenue: se dibuja dos veces, cada una por sus ventanitas.
+            let (yc, sigue, tenue) = (y + cy, y + cy + RENGLON, tinta.al(0.5));
+            for (m, t) in [(Marco::nuevo(g.x, g.y, w, yc - g.y), tinta), (Marco::nuevo(g.x, yc, x + cx - g.x, RENGLON), tinta), (Marco::nuevo(x + cx, yc, g.der() - x - cx, RENGLON), tenue), (Marco::nuevo(g.x, sigue, w, g.aba() - sigue), tenue)] {
+                if m.w > 0. && m.h > 0. {
+                    l.recortado(m, 0., |l| l.cosa(Cosa::Texto(x, y, self.letras.clone(), t.al(a))));
+                }
+            }
+        });
+    }
+    /// Cuánto lo separa del que sigue.
+    fn aire(&self, sigue: &Dicho) -> f32 {
+        if (self.id == 0) != (sigue.id == 0) { ENTRE_LOS_DOS } else { ENTRE_DICHOS }
+    }
 }
 
-/// Lo que se van diciendo, flotando sobre lo que haya abajo. El renglón de más abajo es el que se está diciendo; los de arriba se van apagando. La letra es clara u oscura según lo que haya atrás.
+/// Lo que se van diciendo, flotando sobre lo que haya abajo. El renglón de más abajo es el que se está diciendo; los de arriba se van apagando.
 #[derive(Default)]
 struct Dichos {
     son: Vec<Dicho>,
@@ -456,39 +428,19 @@ struct Dichos {
     /// El mouse está encima, y cuánto va de eso.
     encima: bool,
     alza: f32,
+    /// Cuánto se lo corrió para ver lo de antes, cuánto va de eso, cuándo giró la rueda y hace cuánto que no le interesa a nadie.
+    corrida: f32,
+    corrido: f32,
+    giro: u64,
+    solo: f32,
+    /// El de más arriba de los que se ven, y dónde iría sin correr nada: corrido, se queda quieto aunque abajo sigan hablando.
+    mira: Option<(u64, f32)>,
     /// Lo que ocupan las fotos que se acaban de mostrar: lo de más arriba se apaga igual que si no estuvieran.
     corre: f32,
-    oscura: bool,
-    /// El color de lo que más hay atrás, y cada pedacito.
-    velo: Tinta,
-    atras: Atras,
-    tinta: Tinta,
-    tenue: Tinta,
-    gris: Tinta,
 }
 impl Dichos {
-    fn sobre(&mut self, a: DeAtras, atras: Atras) {
-        self.oscura = a.claro > if self.oscura { 0.46 } else { 0.58 };
-        let gris = |alfa: f32, g: u32| Tinta((alfa.round() as u32) << 24 | g << 16 | g << 8 | g);
-        (self.velo, self.atras) = (de_color(a.velo(self.oscura)), atras);
-        let g = if self.oscura { 20 } else { 250 };
-        (self.tinta, self.tenue, self.gris) = (gris(255., g), gris(128., g), gris(255., if self.oscura { 90 } else { 175 }));
-    }
-
     fn hay(&self) -> bool {
         !self.son.is_empty()
-    }
-    /// Lo que hace falta ahí para que se lea: de qué color, y cuánto. Sobre algo pelado, nada.
-    fn niebla(&self, m: Marco) -> (Tinta, f32) {
-        let (mut suma, mut peso, mut falta) = ([0f32; 3], 0f32, 0f32);
-        for (c, cuanto) in self.atras.en(m) {
-            let al_reves = if self.oscura { c.claro < 0.4 } else { c.claro > 0.6 }; // ahí esta letra no se ve: va el color de lo demás
-            let (t, f) = if al_reves { ([16, 8, 0].map(|n| (self.velo.0 >> n & 255) as f32), 1.) } else { (c.velo(self.oscura), c.molesta * (0.65 + 0.25 * c.liso)) };
-            let p = cuanto * (0.02 + f);
-            (0..3).for_each(|i| suma[i] += t[i] * p);
-            (peso, falta) = (peso + p, falta.max(f * (2. * cuanto).min(1.)));
-        }
-        if peso > 0. { (de_color(suma.map(|s| s / peso)), falta) } else { (self.velo, 0.) }
     }
     /// Es otra charla, y sigue donde quedó la de antes: lo que se dijeron se ve entero, y ya no cambia.
     fn siguen(&mut self) {
@@ -549,7 +501,7 @@ impl Dichos {
 
     fn nuevo(&mut self, l: &Letras, id: i64) -> u64 {
         self.cuenta += 1;
-        let d = Dicho { id, clave: self.cuenta, texto: String::new(), van: 0, letras: l.armar("", DE_LOS_DICHOS, COLUMNA, 1), renglones: 0, lugares: vec![], hasta: 0, corte: None, fotos: vec![], cuadros: vec![], alto: 0., al: 0., ve: 0., brillo: 1., arriba: PISO };
+        let d = Dicho { id, clave: self.cuenta, texto: String::new(), van: 0, letras: l.armar("", DE_LOS_DICHOS, COLUMNA, 1), renglones: 0, lugares: vec![], hasta: 0, corte: None, fotos: vec![], cuadros: vec![], alto: 0., an: 0., al: 0., ve: 0., brillo: 1., arriba: PISO };
         // Si uno ya empezó con lo que sigue, lo de Che va arriba de eso.
         let en = self.son.iter().position(|d| id > 0 && Some(d.clave) == self.abierto).unwrap_or(self.son.len());
         self.son.insert(en, d);
@@ -589,40 +541,65 @@ impl Dichos {
             quieto = false;
             hacia(v, a, dt, suave)
         };
-        self.alza = va(self.alza, self.encima as u8 as f32, 11., 0.004);
-        let (mut y, n) = (PISO, self.son.len());
+        self.solo = if self.encima { 0. } else { self.solo + dt };
+        self.corrida = if self.solo > VUELVE { 0. } else { self.corrida.min(self.tope()) };
+        self.alza = va(self.alza, (self.encima || self.corrida > 0.) as u8 as f32, 11., 0.004);
+        self.corrido = va(self.corrido, self.corrida, 14., 0.5);
         let recien: f32 = self.son.iter().rev().take(2).filter(|d| !d.fotos.is_empty()).map(|d| d.alto + ENTRE_DICHOS).sum();
         self.corre = va(self.corre, recien, 14., 0.5);
-        let (techo, lleno) = (self.techo(), self.lleno());
+        let (mut y, n) = (PISO, self.son.len());
+        let mut mira = self.mira.take().filter(|m| self.son.iter().any(|d| d.clave == m.0));
         self.desde = 0;
-        let suyos: Vec<bool> = self.son.iter().map(|d| d.id == 0).collect();
-        for (i, d) in self.son.iter_mut().enumerate().rev() {
-            let quiere = d.alto();
-            d.al = if d.al == 0. { quiere } else { va(d.al, quiere, 14., 0.5) };
-            d.ve = va(d.ve, 1., 11., 0.01);
-            let brillo = match (d.fotos.is_empty(), n - i) {
-                (true, 1) => BRILLO.0,
-                (true, _) => BRILLO.1,
-                (false, 1 | 2) => 1., // una foto se mira: no se apaga mientras sea lo último, o casi
-                _ => curva((d.arriba + d.al / 2. - techo) / (lleno - techo)),
-            };
-            d.brillo = va(d.brillo, brillo, 8., 0.01);
+        for i in (0..n).rev() {
+            let aire = if i > 0 { self.son[i - 1].aire(&self.son[i]) } else { 0. };
+            let d = &mut self.son[i];
+            let (ancho, alto) = (d.ancho(), d.alto());
+            d.an = if d.an == 0. { ancho } else { va(d.an, ancho, 18., 0.5) };
+            d.al = if d.al == 0. { alto } else { va(d.al, alto, 14., 0.5) };
+            d.ve = if d.ve < 1. && self.corrido > 0. && n - i > 2 { 1. } else { va(d.ve, 1., 11., 0.01) }; // lo de antes ya estaba: sólo crece lo que se acaba de decir
             d.arriba = y - d.al * d.ve;
-            y = d.arriba - if i > 0 && suyos[i - 1] != suyos[i] { ENTRE_LOS_DOS } else { ENTRE_DICHOS } * d.ve;
-            if y < TECHO - self.corre {
+            y = d.arriba - aire * d.ve;
+            if let Some((_, era)) = mira.take_if(|m| m.0 == d.clave) {
+                let crecio = era - d.arriba;
+                (self.corrida, self.corrido) = (self.corrida + crecio, self.corrido + crecio);
+            }
+            if mira.is_none() && y + self.corrido < TECHO - self.corre {
                 self.desde = i; // los de más arriba ya no se ven
                 break;
             }
         }
+        self.mira = self.son.get(self.desde).filter(|_| self.corrida > 0.).map(|d| (d.clave, d.arriba));
+        for d in &mut self.son[self.desde..] {
+            let lejos = (PISO - self.corre - d.arriba - d.al) / RENGLON; // una foto recién mostrada no cuenta: se mira, y no apaga lo de arriba
+            d.brillo = va(d.brillo, 1. - (1. - LEJOS.1) * curva(lejos / LEJOS.0), 8., 0.01);
+            d.arriba += self.corrido;
+        }
         quieto
     }
 
-    /// Desde dónde para arriba ya no se ve, y hasta dónde se ve del todo.
-    fn techo(&self) -> f32 {
-        PISO - self.corre - (1. + SE_VA.0 + (SE_VA.1 - SE_VA.0) * self.alza) * RENGLON
+    /// Hasta dónde se corre: ahí ya se lee entero lo más viejo que hay a mano.
+    fn tope(&self) -> f32 {
+        let mide = self.son.iter().map(Dicho::alto).sum::<f32>() + self.son.windows(2).map(|w| w[0].aire(&w[1])).sum::<f32>();
+        (mide - self.corre - (1. + SE_VE.1 - SE_VA) * RENGLON).max(0.)
     }
-    fn lleno(&self) -> f32 {
-        PISO - self.corre - (SE_LEE.0 + (SE_LEE.1 - SE_LEE.0) * self.alza) * RENGLON
+    /// Devuelve si se corrió, o si es la misma vuelta que lo trajo hasta la punta.
+    fn rodar(&mut self, clics: f32) -> bool {
+        let sigue = ahora() - std::mem::replace(&mut self.giro, ahora()) < OTRA_VUELTA;
+        let va = (self.corrida + clics * POR_CLIC).clamp(0., self.tope());
+        self.solo = 0.;
+        std::mem::replace(&mut self.corrida, va) != va || sigue
+    }
+    /// Cuántos quedaron abajo de lo que se ve.
+    fn abajo(&self) -> usize {
+        self.son.iter().rev().take_while(|d| self.corrida > 0. && d.arriba > PISO - RENGLON).filter(|d| d.id >= 0).count()
+    }
+    fn al_final(&mut self) {
+        (self.corrida, self.corrido, self.mira) = (0., 0., None);
+    }
+
+    /// Desde dónde para arriba ya no se ve.
+    fn techo(&self) -> f32 {
+        PISO - self.corre - (1. + SE_VE.0 + (SE_VE.1 - SE_VE.0) * self.alza) * RENGLON
     }
 
     fn dibujar(&self, l: &mut Lienzo, hay: &Retratos) {
@@ -630,46 +607,18 @@ impl Dichos {
             return;
         }
         let (cielo, sube) = ((((TECHO - self.corre) / 48.).floor() * 48.).max(0.), if self.encima { SUBE } else { 0. });
-        let m = Marco::nuevo(COSTADO - ASOMO, cielo, ANCHO - 2. * (COSTADO - ASOMO), PISO + ASOMO + SUBE - cielo);
+        let m = Marco::nuevo(A_LA_CAJA, cielo, CAJA, PISO + GLOBO.1 + SUBE - cielo);
         let c = l.capa("che, dichos", m.corrido(0., -sube), 0., |l| {
-            let (x0, y0, techo) = (ASOMO, -m.y, self.techo());
-            let ve = self.son[self.desde..].iter().map(|d| d.arriba).fold(PISO, f32::min).max(techo);
-            l.toca(Marco::nuevo(x0, ve + y0, m.w - 2. * ASOMO, PISO + 6. + sube - ve), Que::C(Toca::Charla), "Ver la charla entera", Papel::Boton);
-            let apaga = |f: &dyn Fn(f32) -> f32| Cosa::Mascara(Marco::nuevo(0., 0., m.w, m.h), [(0., techo + y0), (0., self.lleno() + y0)], (0..=10).map(|i| i as f32 / 10.).map(|t| (t, f(t))).collect());
-            let donde = |d: &Dicho| (if d.id == 0 { x0 + SANGRIA } else { x0 }, d.arriba.round() + y0, d.ve * (d.brillo + (1. - d.brillo) * self.alza));
-            l.cosa(apaga(&|t| 1. - (1. - curva(t)).powi(2))); // la niebla aguanta un poco más que la letra
-            for d in self.son[self.desde..].iter().filter(|d| d.fotos.is_empty()) {
-                let (x, y, a) = donde(d);
-                for (rx, ry, rw) in &d.lugares[..(d.hasta as usize).min(d.lugares.len())] {
-                    let m2 = Marco::nuevo(x + rx - 10., y + ry - 3., rw + 20., RENGLON + 6.);
-                    let (t, falta) = self.niebla(m2.corrido(m.x, m.y));
-                    if falta > 0. {
-                        l.cosa(Cosa::Niebla(m2, t.al(falta * a * ((d.al - ry) / RENGLON).clamp(0., 1.))));
-                    }
-                }
-            }
+            let (y0, techo, piso) = (-m.y, self.techo(), PISO + GLOBO.1);
+            let ve = self.son[self.desde..].iter().map(|d| d.arriba - GLOBO.1).fold(PISO, f32::min).max(techo);
+            l.toca(Marco::nuevo(0., ve + y0, m.w, piso + sube - ve), Que::C(Toca::Charla), "Ver la charla entera", Papel::Boton);
+            // En las puntas se va: arriba siempre, y contra la caja sólo si se lo corrió. Cada paso, con su lugar entre el techo y el piso.
+            let (alto, borde) = (piso - techo, 34. * (self.corrido / RENGLON).min(1.));
+            let arriba = (0..=6).map(|i| i as f32 / 6.).map(|t| (t * SE_VA * RENGLON / alto, curva(t)));
+            let abajo = [(1. - borde / alto, 1.), (1. - borde / 2. / alto, 0.5), (1., 0.)].into_iter().filter(|_| borde > 0.);
+            l.cosa(Cosa::Mascara(Marco::nuevo(0., 0., m.w, m.h), [(0., techo + y0), (0., piso + y0)], arriba.chain(abajo).collect()));
+            self.son[self.desde..].iter().for_each(|d| d.dibujar(l, y0, self.alza, techo, hay));
             l.cosa(Cosa::Suelta);
-            l.cosa(apaga(&curva));
-            for d in self.son[self.desde..].iter().filter(|d| d.fotos.is_empty()) {
-                let ((x, y, a), w) = (donde(d), COLUMNA + 8.);
-                let alto = d.al + if d.al < d.hasta as f32 * RENGLON - 1. { 2. } else { 4. };
-                let (t, _) = self.niebla(Marco::nuevo(m.x + x, m.y + y, COLUMNA, alto));
-                l.recortado(Marco::nuevo(x - 4., y, w, alto), 0., |l| {
-                    l.cosa(Cosa::Halo(x, y, d.letras.clone(), t.al(a))); // siempre: es del color de lo de atrás, y ahí puede aparecer algo después
-                    let Some((cy, cx)) = d.corte else { return l.cosa(Cosa::Texto(x, y, d.letras.clone(), if d.id < 0 { self.gris } else { self.tinta }.al(a))) };
-                    // Lo que todavía no se oyó, más tenue: se dibuja dos veces, cada una por sus ventanitas.
-                    let (yc, sigue) = (y + cy, y + cy + RENGLON);
-                    for (m, t) in [(Marco::nuevo(x - 4., y, w, cy), self.tinta), (Marco::nuevo(x - 4., yc, cx + 4., RENGLON), self.tinta), (Marco::nuevo(x + cx, yc, w - 4. - cx, RENGLON), self.tenue), (Marco::nuevo(x - 4., sigue, w, (y + alto - sigue).max(0.)), self.tenue)] {
-                        if m.w > 0. && m.h > 0. {
-                            l.recortado(m, 0., |l| l.cosa(Cosa::Texto(x, y, d.letras.clone(), t.al(a))));
-                        }
-                    }
-                });
-            }
-            l.cosa(Cosa::Suelta);
-            for d in &self.son[self.desde..] {
-                d.cuadros.iter().for_each(|c| c.dibujar(l, (x0, d.arriba.round() + y0), hay, d.ve * d.brillo, self.gris, Some(self.velo)));
-            }
         });
         c.mueve.1 = RESORTE;
     }
@@ -716,9 +665,15 @@ impl Puesto {
         match self {
             Puesto::Texto(x, y, h, t) => l.cosa(Cosa::Texto(*x, *y, h.clone(), *t)),
             Puesto::Globo(m) => l.caja(*m, 18., ELEGIDA),
-            Puesto::Cuadro(x, y, c) => c.dibujar(l, (*x, *y), hay, 1., SUAVE, None),
+            Puesto::Cuadro(x, y, c) => c.dibujar(l, (*x, *y), hay, 1.),
         }
     }
+}
+/// La charla entera: qué hay, lo que mide de alto, y dónde termina cada cosa que se dijo, de la última para atrás.
+struct Entera {
+    son: Vec<Puesto>,
+    largo: f32,
+    terminan: Vec<f32>,
 }
 const LEIDA: Letra = letra(16.).de_alto(24.);
 const FLECHA: &str = "M6,9 L12,15 L18,9";
@@ -788,8 +743,8 @@ pub struct Habla {
     /// Lo de esta charla: cero es lo de uno. Y las que ya tuvieron.
     dicho: Vec<(i64, String)>,
     antes: Vec<Pasada>,
-    /// La charla entera, si se la está mirando, y lo que mide de alto.
-    entera: Option<(Vec<Puesto>, f32)>,
+    /// La charla entera, si se la está mirando.
+    entera: Option<Entera>,
     /// Las fotos que nombra cualquiera de las dos.
     fotos: Retratos,
     grande: Option<Grande>,
@@ -817,7 +772,7 @@ impl Habla {
     }
 
     /// Todo lo que se dijeron, acomodado de la última para atrás hasta donde entra.
-    fn acomodar(&self, l: &Letras, k: f32) -> (Vec<Puesto>, f32) {
+    fn acomodar(&self, l: &Letras, k: f32) -> Entera {
         const W: f32 = CAJA - 2.;
         const LADO: f32 = 24.;
         /// De quién es, lo que ocupa de alto y lo que lleva.
@@ -857,7 +812,7 @@ impl Habla {
             v.push(cuando(&se_dijo(c.t, c.celu)));
         }
         // Entre dos cosas del mismo hay poco aire; cuando cambia el que habla, más; entre una charla y otra, más todavía.
-        let (mut y, mut antes, mut son) = (4., None, vec![]);
+        let (mut y, mut antes, mut son, mut terminan) = (4., None, vec![], vec![]);
         for (de, alto, cosas) in v.into_iter().rev() {
             y += match (antes, de) {
                 (None, _) => 0.,
@@ -867,8 +822,11 @@ impl Habla {
             };
             son.extend(cosas.into_iter().map(|p| p.bajar(y)));
             (y, antes) = (y + alto, Some(de));
+            if de.is_some() {
+                terminan.insert(0, y + 4.);
+            }
         }
-        (son, y + 4.)
+        Entera { son, largo: y + 4., terminan }
     }
 }
 /// «14:05», «ayer 9:30 en el teléfono», «lunes 21/12 18:00».
@@ -898,7 +856,7 @@ impl Isla {
         let (rollo, fotos) = (self.rollos.entry(ROLLO).or_default(), &q.fotos);
         let c = l.capa("che", Marco::nuevo(0., y, ANCHO, ALTO), 0., |l| {
             match &q.entera {
-                Some((son, largo)) => {
+                Some(Entera { son, largo, .. }) => {
                     let alto = (largo + 28.).min(DE_LA_CHARLA);
                     let c = l.tarjeta("che, charla", Marco::nuevo(A_LA_CAJA, DE_LA_CAJA - ENTRE - alto, CAJA, alto), 20., |l| {
                         l.rollo(ROLLO, rollo, Marco::nuevo(1., 1., CAJA - 2., alto - 2.), (13., 13.), (19., 19.), *largo, |l| son.iter().for_each(|p| p.dibujar(l, fotos)));
@@ -975,25 +933,28 @@ impl Isla {
         self.cerrar_lupa(false);
         self.sobra_lo_de_che(i64::MAX);
         if !self.q.charla {
-            self.empezar_charla(self.escrito().is_empty(), false); // lo que quedó a medio escribir sigue ahí
+            self.empezar_charla(self.escrito().is_empty(), 0); // lo que quedó a medio escribir sigue ahí
         }
         self.mostrar_che();
     }
-    fn empezar_charla(&mut self, oye: bool, diciendolo: bool) {
+    fn empezar_charla(&mut self, oye: bool, che: u64) {
         let q = &mut self.q;
         (q.charla, q.oyendo, q.dictando, q.hablada) = (true, oye, false, false);
         q.dichos.siguen();
-        q.motor.llamar(oye, diciendolo);
+        q.motor.llamar(oye, che);
         self.la_ultima();
-        nombre::abrio(diciendolo);
+        nombre::abrio(che > 0);
     }
-    /// Dijo «che». Si está escribiendo en otro lado no se le saca el teclado: la charla arranca en la esquina.
-    pub fn lo_llamo(&mut self, escribe: bool) {
+    /// Dijo «che», y terminó de decirlo a las `che`. Por `sigue` va lo que siga oyendo ese micrófono. Si está escribiendo en otro lado no se le saca el teclado: la charla arranca en la esquina.
+    pub fn lo_llamo(&mut self, escribe: bool, che: u64, sigue: Sender<Cola>) {
         if self.q.charla {
             return;
         }
         self.sobra_lo_de_che(i64::MAX);
-        self.empezar_charla(true, true);
+        self.empezar_charla(true, che);
+        if let Some(c) = &self.q.motor.cola {
+            _ = sigue.send(c.clone());
+        }
         if escribe {
             return self.a_la_esquina();
         }
@@ -1025,13 +986,6 @@ impl Isla {
         if !self.q.charla || self.q.visible {
             return;
         }
-        // Lo que tiene atrás se mira antes de mostrarse.
-        let (r, k) = (self.vistas[CHE].r, self.vistas[CHE].k);
-        let p = |v: f32| (v * k).round() as i32;
-        let m = Atras::LUGAR;
-        let v = sistema::lo_que_se_ve(r.left + p(m.x), r.top + p(m.y), p(m.w), p(m.h));
-        let ancho = (p(m.w) as usize).div_ceil(3); // viene uno de cada tres, para los dos lados
-        self.q.dichos.sobre(DeAtras::de(&v[v.len() * 3 / 5..]), Atras::de(&v, ancho)); // la letra es clara u oscura según lo de abajo, que es donde se lee
         self.q.visible = true;
         self.q.vez += 1;
         self.vistas[CHE].ver(true);
@@ -1106,7 +1060,7 @@ impl Isla {
             return false;
         }
         let son: Vec<_> = std::mem::take(&mut self.q.dicho).into_iter().map(|(id, t)| (id == 0, t)).collect();
-        nombre::cerro(son.iter().filter(|d| d.0).count() > 1); // el primero es el «che»
+        nombre::cerro(son.iter().any(|(suyo, t)| *suyo && !che::llama(t)));
         if !son.is_empty() {
             self.q.antes.push(Pasada { t: fecha::ya(), celu: false, son, recien: true });
         }
@@ -1168,13 +1122,16 @@ impl Isla {
         }
         self.ensuciar(CHE);
     }
-    /// La rueda para arriba, sobre lo que se dicen, muestra lo de antes. Devuelve si era eso.
+    /// La rueda corre lo que se dicen ahí mismo. Cuando no queda más para arriba, otra vuelta abre la charla entera. Devuelve si era eso.
     pub fn rueda_en_che(&mut self, clics: f32) -> bool {
-        let si = self.q.entera.is_none() && clics > 0.;
-        if si {
+        if self.q.entera.is_some() {
+            return false;
+        }
+        let corrio = self.q.dichos.rodar(clics);
+        if !corrio && clics > 0. {
             self.ver_entera(true);
         }
-        si
+        corrio || clics > 0.
     }
 
     // --- las fotos ---
@@ -1182,7 +1139,7 @@ impl Isla {
     /// Acomoda las que se ven con lo que se sabe de cada una, y sale a buscar lo que falta.
     fn colgar_fotos(&mut self) {
         self.q.dichos.colgar(&self.letras, &self.q.fotos, self.vistas[CHE].k);
-        let en_la_entera = self.q.entera.iter().flat_map(|e| &e.0).filter_map(|p| if let Puesto::Cuadro(_, _, c) = p { Some(&c.ruta) } else { None });
+        let en_la_entera = self.q.entera.iter().flat_map(|e| &e.son).filter_map(|p| if let Puesto::Cuadro(_, _, c) = p { Some(&c.ruta) } else { None });
         let van = self.q.dichos.son.iter().flat_map(|d| &d.fotos).map(|f| &f.ruta).chain(en_la_entera).cloned().collect();
         self.traer_fotos(van, true);
     }
@@ -1377,7 +1334,13 @@ impl Isla {
             q.fotos.iter_mut().filter(|(r, _)| !q.dichos.son.iter().any(|d| d.fotos.iter().any(|f| f.ruta == **r))).for_each(|(_, x)| x.foto = None);
         }
         self.colgar_fotos();
-        self.al_final();
+        if let Some(e) = &self.q.entera {
+            let hasta = e.terminan.get(self.q.dichos.abajo()).copied().unwrap_or(e.largo); // lo que se estaba leyendo sigue a la vista
+            let r = self.rollos.entry(ROLLO).or_default();
+            r.corrida = 0.;
+            r.que_se_vea(hasta, hasta);
+        }
+        self.q.dichos.al_final();
         self.ensuciar(CHE);
     }
     /// Lo mismo, con algo que cambió. Lo nuevo se ve solo si uno no se había ido a leer lo de antes.
@@ -1391,7 +1354,7 @@ impl Isla {
         }
     }
     fn al_final(&mut self) {
-        if let Some((_, largo)) = &self.q.entera {
+        if let Some(Entera { largo, .. }) = &self.q.entera {
             self.rollos.entry(ROLLO).or_default().que_se_vea(*largo, *largo);
         }
     }
@@ -1423,7 +1386,13 @@ impl Isla {
                 self.colgar_fotos();
             }
             "dice" => self.q.dichos.avisar(&l, t),
-            "oye" if self.q.charla => self.q.oyendo = d.en("si").si(),
+            "oye" if self.q.charla => {
+                self.q.oyendo = d.en("si").si();
+                if !self.q.oyendo {
+                    nombre::devolver();
+                }
+            }
+            "devuelve" => nombre::devolver(),
             "antes" => {
                 let una = |c: &Json| Pasada { t: fecha::de_unix(c.en("t").num().unwrap_or(0.)), celu: c.en("cuerpo").texto().is_empty(), son: partir(c.en("texto").texto()), recien: false };
                 let mut son: Vec<Pasada> = d.en("charlas").lista().iter().map(una).collect();
@@ -1476,10 +1445,6 @@ impl Isla {
     pub fn ensayar_che(&mut self, caso: &str) {
         let q = &mut self.q;
         (q.charla, q.oyendo, q.visible) = (true, true, true);
-        // Una página pelada, y con el mouse encima, una con letras.
-        let (fondo, letra) = if caso.contains("oscuro") { (0x1B1B1B, 0xE0E0E0) } else { (0xFFFFFF, 0x1E1E20) };
-        let v: Vec<u32> = (0..200 * 210).map(|i| if caso != "charla" && i % 7 == 0 { letra } else { fondo }).collect();
-        q.dichos.sobre(DeAtras::de(&v), Atras::de(&v, 200));
         let duda = "Quedan dos, según el sistema: se vendieron dos sin cargar la compra, así que hay que mirar la heladera antes de ofrecerla.";
         let ficticio = [("suyo", 0, "¿Cuántas porciones de torta me quedan?", 99), ("che", 3, duda, 44)];
         let largo = [
@@ -1489,7 +1454,7 @@ impl Isla {
         let (son, nivel, estado): (&[_], f32, u8) = match caso {
             "llama" => (&[], 0.5, 0),
             "piensa" => (&ficticio[..1], 0., 1),
-            "contesta" | "contesta-oscuro" => (&ficticio, 0.6, 2),
+            "contesta" => (&ficticio, 0.6, 2),
             _ => (&largo, 0.6, 2),
         };
         q.motor.voz.poner(nivel, estado);
@@ -1520,6 +1485,10 @@ impl Isla {
                 self.ver_entera(true);
             }
             "encima" => self.encima = Some((CHE, Que::C(Toca::Charla))),
+            "corrida" | "corrida, con fotos" | "corrida-arriba" | "corrida-apenas" => {
+                self.encima = Some((CHE, Que::C(Toca::Charla)));
+                self.q.dichos.rodar(if caso == "corrida-arriba" { 99. } else if caso == "corrida-apenas" { 0.1 } else { 2. });
+            }
             "grande" => self.dentro_de(150, |i| i.ver_foto(de_muestra(1))),
             "esquina" => (self.q.visible, self.q.esquina) = (false, true),
             _ => {}
@@ -1639,23 +1608,11 @@ mod pruebas {
         assert_eq!((g.zoom, g.corrida), (1., (0., 0.)));
     }
 
-    #[test]
-    fn se_sabe_que_hay_atras() {
-        let gris = |g: u32| g << 16 | g << 8 | g;
-        let pagina: Vec<u32> = (0..1000).map(|i| if i % 6 == 0 { gris(20) } else { gris(255) }).collect();
-        let (a, foto) = (DeAtras::de(&pagina), DeAtras::de(&(0..1000).map(|i| gris(i % 256)).collect::<Vec<_>>()));
-        assert!(a.molesta == 1. && foto.molesta == 1. && DeAtras::de(&[gris(250); 100]).molesta == 0.);
-        assert!(a.claro > 0.95 && a.liso > 0.9 && a.tinte[0] > 254., "una página con letras es lisa y clara: {a:?}");
-        assert!(foto.liso < 0.1 && (foto.claro - 0.5).abs() < 0.05, "una foto no: {foto:?}");
-        assert!(DeAtras::de(&[]).claro == 0.);
-    }
-
     /// Lo último queda apoyado en el piso, lo de arriba se apaga, y lo que Che todavía no dijo no ocupa lugar.
     #[test]
     fn se_acomoda_lo_que_se_dicen() {
         let l = Letras::nuevas().unwrap();
         let mut d = Dichos::default();
-        d.sobre(DeAtras::de(&[]), Atras::default());
         d.suyo(&l, "Che, cuántas", false);
         d.suyo(&l, "Che, ¿cuántas quedan?", true);
         assert_eq!((d.son.len(), d.abierto), (1, None));
@@ -1677,6 +1634,44 @@ mod pruebas {
         assert_eq!(d.son.iter().map(|x| x.id).collect::<Vec<_>>(), [0, 3, 5, 0], "lo que uno está diciendo queda abajo");
         d.suyo(&l, "", false);
         assert_eq!(d.son.len(), 3);
+    }
+
+    /// Con la rueda se corre ahí mismo hasta que se lee lo más viejo. Mientras tanto, lo que se está mirando no se mueve aunque sigan hablando, y al sacar el mouse vuelve a lo último.
+    #[test]
+    fn se_corre_con_la_rueda() {
+        let l = Letras::nuevas().unwrap();
+        let mut d = Dichos::default();
+        let quieto = |d: &mut Dichos, s: f32| (0..(s / 0.016) as usize).for_each(|_| _ = d.mover(0.016));
+        d.suyo(&l, "Che", true);
+        assert!(!d.rodar(1.), "entra todo: la rueda es para abrir la charla entera");
+        for i in 1..=20 {
+            d.che(&l, i, "Uno.", 99);
+            d.suyo(&l, "Otro.", true);
+        }
+        (d.encima, d.giro) = (true, 0);
+        quieto(&mut d, 1.);
+        assert_eq!(d.abajo(), 0);
+        assert!(d.rodar(2.));
+        quieto(&mut d, 1.);
+        assert_eq!(d.corrido, 2. * POR_CLIC);
+        assert!(d.abajo() > 2, "lo último quedó abajo de lo que se ve");
+        let mira = |d: &Dichos| d.son.iter().find(|x| x.id == 14).unwrap().arriba;
+        let era = mira(&d);
+        d.che(&l, 21, "Esto lo dice mientras uno lee lo de antes, y ocupa más de un renglón: por eso se nota si se corre algo de lugar.", 999);
+        quieto(&mut d, 0.1);
+        assert!((mira(&d) - era).abs() < 0.01, "mientras crece: {} {era}", mira(&d));
+        quieto(&mut d, 1.);
+        assert!((mira(&d) - era).abs() < 0.01, "{} {era}", mira(&d));
+        assert!(d.rodar(99.) && d.rodar(1.), "la misma vuelta no abre la charla entera");
+        quieto(&mut d, 1.);
+        assert!((d.son[0].arriba - d.techo() - SE_VA * RENGLON).abs() < 1., "lo más viejo se lee del todo: {} {}", d.son[0].arriba, d.techo());
+        d.giro = 0;
+        assert!(!d.rodar(1.), "otra vuelta, sí");
+        d.encima = false;
+        quieto(&mut d, VUELVE - 0.5);
+        assert!(d.corrido > 0.);
+        quieto(&mut d, 1.5);
+        assert_eq!((d.corrido, d.son[23].arriba), (0., PISO - d.son[23].alto()));
     }
 
     /// Los dibujos entran en su cuadrado de 24: ninguna curva se fue de lugar.

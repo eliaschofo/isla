@@ -1,14 +1,16 @@
 //! Con la charla cerrada, decir «che» abre a Che. Todo pasa acá adentro: primero se busca un sonido corto y solo, que casi no da trabajo; una red chiquita dice si fue «che» y otra, si es la
-//! voz de uno. De lo que oye no guarda ni manda nada; de cada «che» de uno queda el dibujo en `datos/nombre`, para conocerlo. Es el mismo oído del teléfono: las redes y los primeros dibujos
-//! vienen de ahí. Oye mientras uno está usando la compu, y nunca por un auricular sin cable: abrirle el micrófono arruina lo que uno viene escuchando.
+//! voz de uno. De lo que oye no guarda ni manda nada; de cada «che» de uno queda el dibujo en `datos/nombre`, para conocerlo. Es el oído del teléfono, y los primeros dibujos vienen de ahí,
+//! pero con redes propias: la compu tiene el ventilador al lado del micrófono y a uno más lejos. Oye mientras uno la está usando, y nunca por un auricular sin
+//! cable: abrirle el micrófono arruina lo que uno viene escuchando.
 use crate::config::config;
+use crate::json::a_base64;
 use crate::util::*;
-use crate::{habla, red, sistema};
+use crate::{cosa, habla, red, salida, sistema};
 use std::f32::consts::PI;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::mpsc::channel;
 use std::time::Duration;
-use windows::Win32::Devices::Properties::DEVPKEY_Device_EnumeratorName;
 use windows::Win32::Foundation::*;
 use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
 use windows::Win32::Media::Audio::*;
@@ -32,12 +34,12 @@ const SE_CALLAN: u64 = 30_000;
 const DIA: u64 = 86_400_000;
 /// Desde cuánto es seguro que fue «che», y desde cuánto puede ser si la voz es bien la de uno.
 const SEGURO: f32 = 0.9;
-const PARECE: f32 = 0.5;
-/// Cuánto se tiene que parecer a uno, según cuánto se parecen entre sí los suyos.
-const CORTE: (f32, f32) = (0.3, 0.5);
+const PARECE: f32 = 0.3;
+/// Desde acá queda anotado aunque no alcance: si era uno, dice qué faltó.
+const CASI: f32 = 0.2;
+/// Cuánto se tiene que parecer a uno, según cuánto se parecen entre sí los suyos. Con más de esto rechaza al que es, y a otros los deja pasar casi igual.
+const CORTE: (f32, f32) = (0.3, 0.42);
 const MARGEN: f32 = 0.08;
-/// Los del teléfono suenan a otro micrófono: hasta juntar unos de acá se pide menos.
-const RECIEN: (usize, f32) = (5, 0.42);
 /// Los primeros, dichos a propósito; y cuántos se guardan de los que lo llamaron de verdad.
 const VECES: usize = 10;
 const DE_VERDAD: usize = 20;
@@ -161,28 +163,36 @@ impl Lapiz {
             alturas: (0..BANDAS).map(altura).collect(),
         }
     }
-    /// `son` da la vuelta. Van los cuadros que siguen a `desde`, y llegaron `hasta`. Lo más fuerte es 1, y 39 dB más abajo, 0: así da lo mismo de cuán lejos hable.
+    /// `son` da la vuelta. Van los cuadros que siguen a `desde`, y llegaron `hasta`. Va sin los graves, que son del ventilador y taparían lo demás. Lo más fuerte es 1, y 39 dB más abajo, 0: así
+    /// da lo mismo de cuán lejos hable.
     fn dibujar(&self, son: &[i16], desde: usize, hasta: usize) -> Vec<f32> {
         let mut m = vec![0f32; CUADROS * BANDAS];
-        let mut tope = 0f32;
         for (c, m) in m.chunks_exact_mut(BANDAS).enumerate() {
             let a = (desde + c) * PASO;
             let mut x = [(0f32, 0f32); FFT];
             for i in 0..VENTANA {
                 let k = a + i;
-                if k >= (VENTANA - PASO) / 2 && k - (VENTANA - PASO) / 2 < hasta * PASO {
-                    x[i].0 = son[(k - (VENTANA - PASO) / 2) % son.len()] as f32 * self.campana[i];
+                if k > (VENTANA - PASO) / 2 && k - (VENTANA - PASO) / 2 < hasta * PASO {
+                    let k = k - (VENTANA - PASO) / 2;
+                    x[i].0 = (son[k % son.len()] as f32 - 0.97 * son[(k - 1) % son.len()] as f32) * self.campana[i];
                 }
             }
             self.fourier(&mut x);
             for (m, (de, toma)) in m.iter_mut().zip(&self.alturas) {
                 let s: f64 = toma.iter().zip(&x[*de..]).map(|(t, (r, i))| (t * (r * r + i * i)) as f64).sum();
                 *m = (1. + s).ln() as f32;
-                tope = tope.max(*m);
             }
         }
-        m.iter_mut().for_each(|v| *v = (*v - tope + 9.).max(0.) / 9.);
-        m
+        parejas(m)
+    }
+    /// Uno que dibujó el teléfono, que los hace con los graves, como si fuera de acá. Lo que allá era silencio, acá también.
+    fn del_celu(&self, b: &[u8]) -> Vec<f32> {
+        let queda = |(de, toma): &(usize, Vec<f32>)| {
+            let q = toma.iter().enumerate().map(|(k, t)| t * (1. + 0.97 * 0.97 - 1.94 * (2. * PI * (de + k) as f32 / FFT as f32).cos())).sum::<f32>();
+            (q / toma.iter().sum::<f32>()).ln()
+        };
+        let queda: Vec<f32> = self.alturas.iter().map(queda).collect();
+        parejas(b.iter().enumerate().map(|(i, v)| if *v == 0 { -30. } else { *v as f32 / 255. * 9. + queda[i % BANDAS] }).collect())
     }
     fn fourier(&self, x: &mut [(f32, f32); FFT]) {
         for i in 0..FFT {
@@ -203,6 +213,13 @@ impl Lapiz {
     }
 }
 
+/// Entre 0 y 1: lo más fuerte es 1.
+fn parejas(mut m: Vec<f32>) -> Vec<f32> {
+    let tope = m.iter().copied().fold(f32::MIN, f32::max);
+    m.iter_mut().for_each(|v| *v = (*v - tope + 9.).max(0.) / 9.);
+    m
+}
+
 // --- el sonido suelto ---
 
 /// Busca un sonido corto, con silencio a los dos lados o algo mucho más bajo. Un «che» dicho para llamar es eso; un «che, vení», no.
@@ -211,6 +228,8 @@ struct Suelto {
     fuerza: [f32; GUARDA],
     pisos: [f32; GUARDA],
     cuadros: usize,
+    /// De cuál a cuál fue el último que encontró.
+    empezo: usize,
     ultimo: usize,
     fuerte: usize,
     /// Dónde empezó uno que ya está: se espera a que entre todo.
@@ -224,16 +243,18 @@ const GUARDA: usize = 256;
 /// Cuánto silencio va antes y después, cuánto puede durar, y cuánto entra en el dibujo de lo de antes.
 const ANTES: usize = 25;
 const DESPUES: usize = 28;
-const DURA: (usize, usize) = (8, 60);
+const DURA: (usize, usize) = (5, 60);
 const ENTRA: usize = 14;
-/// Cuánto más bajo que el pico ya es silencio, y cuánto tiene que sobresalir algo de lo demás para contar, en dB.
-const BAJA: f32 = 16.;
-const PISO: f32 = 6.;
-const PICO: f32 = 12.;
+/// Cuántos cuadros sueltos se le perdonan al silencio de después; al de antes, uno más.
+const FLOJO: usize = 2;
+/// Cuánto más bajo que el pico ya es silencio, y cuánto tiene que sobresalir algo de lo demás para contar, en dB. Medido con música, radio y el ventilador atrás.
+const BAJA: f32 = 12.;
+const PISO: f32 = 5.;
+const PICO: f32 = 8.;
 
 impl Suelto {
     fn nuevo() -> Suelto {
-        Suelto { son: vec![0; GUARDA * PASO], fuerza: [0.; GUARDA], pisos: [0.; GUARDA], cuadros: 0, ultimo: 0, fuerte: 0, falta: None, piso: 0., pico: 0., previa: 0, junto: 0 }
+        Suelto { son: vec![0; GUARDA * PASO], fuerza: [0.; GUARDA], pisos: [0.; GUARDA], cuadros: 0, empezo: 0, ultimo: 0, fuerte: 0, falta: None, piso: 0., pico: 0., previa: 0, junto: 0 }
     }
     /// Si está sonando algo.
     fn activo(&self) -> bool {
@@ -282,7 +303,7 @@ impl Suelto {
         let pico = (f + 1 - DURA.1..=f).map(en).fold(0., f32::max);
         let suelo = self.pisos[f % GUARDA];
         let u = (suelo + PISO).max(pico - BAJA);
-        if en(f) <= u || pico < suelo + PICO || (f + 1..=t).filter(|k| en(*k) > u).count() > 1 {
+        if en(f) <= u || pico < suelo + PICO || (f + 1..=t).filter(|k| en(*k) > u).count() > FLOJO {
             return;
         }
         let (mut s, mut calla) = (f, 0);
@@ -292,10 +313,19 @@ impl Suelto {
             }
             (s, calla) = if en(k) > u { (k, 0) } else { (s, calla + 1) };
         }
-        if s <= self.ultimo || !(DURA.0..=DURA.1).contains(&(f + 1 - s)) || (s - ANTES..s).filter(|k| en(*k) > u).count() > 2 {
+        if s <= self.ultimo || !(DURA.0..=DURA.1).contains(&(f + 1 - s)) || (s - ANTES..s).filter(|k| en(*k) > u).count() > FLOJO + 1 {
             return;
         }
-        (self.ultimo, self.pico, self.falta) = (f, pico, Some(s));
+        (self.empezo, self.ultimo, self.pico, self.falta) = (s, f, pico, Some(s));
+    }
+    /// Lo que se oyó desde un poco antes de ése.
+    fn desde_ese(&self) -> Vec<i16> {
+        let (n, hasta) = (self.son.len(), self.cuadros * PASO + self.junto);
+        ((self.empezo.saturating_sub(20) * PASO).max(hasta.saturating_sub(n))..hasta).map(|i| self.son[i % n]).collect()
+    }
+    /// Hace cuánto terminó ése, en milésimas.
+    fn hace(&self) -> u64 {
+        ((self.cuadros - 1 - self.ultimo) * PASO + self.junto) as u64 * 1000 / HZ as u64
     }
 }
 
@@ -326,23 +356,23 @@ fn parejo(mut x: Vec<f32>) -> Vec<f32> {
 fn parecido(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(a, b)| a * b).sum()
 }
-fn conocer(voz: &Red) -> Option<Suya> {
-    let (mut hay, aca) = (dibujos(DEL_CELU), dibujos(DE_ACA));
+fn conocer(voz: &Red, lapiz: &Lapiz) -> Option<Suya> {
+    let mut hay = dibujos(DEL_CELU);
     if hay.len() < VECES {
         return None;
     }
-    let tope = if aca.len() < RECIEN.0 { RECIEN.1 } else { CORTE.1 };
-    hay.extend(dibujos(DEL_CELU_MAS).into_iter().chain(aca));
-    let van: Vec<Vec<f32>> = hay.iter().map(|b| sena(voz, &b.iter().map(|v| *v as f32 / 255.).collect::<Vec<_>>())).collect();
+    hay.extend(dibujos(DEL_CELU_MAS));
+    let de_aca = |b: Vec<u8>| b.iter().map(|v| *v as f32 / 255.).collect();
+    let van: Vec<Vec<f32>> = hay.iter().map(|b| lapiz.del_celu(b)).chain(dibujos(DE_ACA).into_iter().map(de_aca)).map(|d| sena(voz, &d)).collect();
     let mut todos = vec![0f32; van[0].len()];
     van.iter().for_each(|v| todos.iter_mut().zip(v).for_each(|(t, v)| *t += v));
     // Cada uno contra los otros: cuánto se parece uno a sí mismo.
     let mut cada: Vec<f32> = van.iter().map(|v| parecido(v, &parejo(todos.iter().zip(v).map(|(t, v)| t - v).collect()))).collect();
     cada.sort_by(f32::total_cmp);
-    Some(Suya { suena: parejo(todos), corte: (cada[cada.len() / 10] - MARGEN).clamp(CORTE.0, tope) })
+    Some(Suya { suena: parejo(todos), corte: (cada[cada.len() / 10] - MARGEN).clamp(CORTE.0, CORTE.1) })
 }
 
-/// El último que pareció un «che»: si resulta que era de uno, sirve para conocerlo mejor.
+/// De los que recién parecieron un «che», el que más suena a uno: si resulta que lo era, sirve para conocerlo mejor.
 struct Ultimo {
     dibujo: Vec<u8>,
     cuando: u64,
@@ -352,6 +382,8 @@ static ULTIMO: Mutex<Option<Ultimo>> = Mutex::new(None);
 /// Hay una charla: el micrófono es de ella. Y cuándo terminó la última.
 static EN_CHARLA: AtomicBool = AtomicBool::new(false);
 static TERMINO: AtomicU64 = AtomicU64::new(0);
+/// La charla la abrió su nombre, y todavía oye por el mismo micrófono.
+static PRESTA: AtomicBool = AtomicBool::new(false);
 
 fn aprender(b: Vec<u8>) {
     aparte(move || {
@@ -375,9 +407,15 @@ pub fn abrio(diciendolo: bool) {
 pub fn cerro(hablo: bool) {
     TERMINO.store(ahora(), Relaxed);
     EN_CHARLA.store(false, Relaxed);
+    devolver();
     if let Some(u) = ULTIMO.lock().unwrap().take().filter(|_| hablo) {
         aprender(u.dibujo);
     }
+}
+
+/// La charla ya oye por el suyo.
+pub fn devolver() {
+    PRESTA.store(false, Relaxed);
 }
 
 // --- prenderlo ---
@@ -413,7 +451,7 @@ pub fn empezar() {
                 al_celular(r#"{"que":"dibujos"}"#);
             }
             // Cada vez que abre se fija de nuevo cómo suena uno: pudo aprender algo, acá o allá.
-            let Some(suya) = conviene().then(|| conocer(&voz)).flatten() else { continue };
+            let Some(suya) = conviene().then(|| conocer(&voz, &lapiz)).flatten() else { continue };
             let mut o = Oido { palabra: &palabra, voz: &voz, lapiz: &lapiz, suya, raton: (POINT::default(), 0), sueltos: 0 };
             if let Err(e) = o.escuchar(&mut sono) {
                 if fallo != e.message() {
@@ -426,7 +464,7 @@ pub fn empezar() {
     });
 }
 fn conviene() -> bool {
-    prendido() && !EN_CHARLA.load(Relaxed) && ahora() - TERMINO.load(Relaxed) > VUELVE && sistema::quieto() < USANDO
+    prendido() && !EN_CHARLA.load(Relaxed) && ahora().saturating_sub(TERMINO.load(Relaxed)) > VUELVE && sistema::quieto() < USANDO
 }
 fn dormir(ms: u64) {
     std::thread::sleep(Duration::from_millis(ms));
@@ -464,9 +502,13 @@ impl Oido<'_> {
         let suenan = |s: &Option<u64>| s.is_some_and(|t| ahora() - t < SE_CALLAN);
         let (limpio, mut suelto) = (suenan(sono), Suelto::nuevo());
         let micro = Micro::abrir(limpio)?;
-        while conviene() && suenan(sono) == limpio {
+        while conviene() && suenan(sono) == limpio && !micro.otra.hay() {
             dormir(if suelto.activo() { DE_A.1 } else { DE_A.0 });
-            self.oir(&mut suelto, &micro.vaciar()?, || micro.otro_oye().unwrap_or(false));
+            let (son, llego) = (micro.vaciar()?, ahora());
+            if let Some(a) = self.oir(&mut suelto, &son, llego, || micro.otro_oye().unwrap_or(false)) {
+                prestar(&a, suelto.desde_ese(), llego, || micro.vaciar())?;
+                break;
+            }
             if micro.suenan_los_parlantes() {
                 *sono = Some(ahora());
             }
@@ -480,74 +522,97 @@ impl Oido<'_> {
     fn de_archivo(&mut self, cual: &str) {
         let b = std::fs::read(cual).unwrap_or_default();
         let mut suelto = Suelto::nuevo();
-        for c in b.chunks(PASO * 2 * 6) {
-            if !conviene() {
+        let mut va = b.chunks(PASO * 2 * 6).map(|c| c.chunks_exact(2).map(|x| i16::from_le_bytes([x[0], x[1]])).collect::<Vec<i16>>());
+        while conviene() && let Some(son) = va.next() {
+            dormir(DE_A.1);
+            let llego = ahora();
+            if let Some(a) = self.oir(&mut suelto, &son, llego, || false) {
+                _ = prestar(&a, suelto.desde_ese(), llego, || Ok(va.next().unwrap_or_else(|| vec![0; PASO * 6])));
                 return;
             }
-            dormir(DE_A.1);
-            let son: Vec<i16> = c.chunks_exact(2).map(|x| i16::from_le_bytes([x[0], x[1]])).collect();
-            self.oir(&mut suelto, &son, || false);
         }
         while conviene() {
             dormir(DE_A.0);
         }
     }
 
-    fn oir(&mut self, suelto: &mut Suelto, son: &[i16], otro: impl Fn() -> bool) {
+    /// Lo que sonó hasta las `llego`. Si lo llamó, por dónde pasarle lo que siga diciendo.
+    fn oir(&mut self, suelto: &mut Suelto, son: &[i16], llego: u64, otro: impl Fn() -> bool) -> Option<habla::Cola> {
         let p = sistema::raton();
         if p != self.raton.0 {
             self.raton = (p, ahora());
         }
         let mut hay = vec![];
         suelto.oye(self.lapiz, son, &mut |d, pico, piso| hay.push((d, pico - piso)));
-        for (dibujo, sobra) in hay {
-            self.sonido(&dibujo, sobra, &otro);
+        let lo_llamo = hay.into_iter().any(|(dibujo, sobra)| self.sonido(&dibujo, sobra, &otro));
+        if !lo_llamo {
+            return None;
         }
+        let ((da, llega), escribe, fin) = (channel(), sistema::sin_tocar() < 1500 && ahora() - self.raton.1 > 2000, llego.saturating_sub(suelto.hace()));
+        PRESTA.store(true, Relaxed);
+        avisar(move |i| i.lo_llamo(escribe, fin, da));
+        llega.recv_timeout(Duration::from_secs(2)).ok()
     }
-    fn sonido(&mut self, dibujo: &[f32], sobra: f32, otro: impl Fn() -> bool) {
+    /// Dice si era uno llamándolo.
+    fn sonido(&mut self, dibujo: &[f32], sobra: f32, otro: impl Fn() -> bool) -> bool {
         self.sueltos += 1;
         let es = 1. / (1. + (-self.palabra.pasar(dibujo).0[0]).exp());
-        if es < PARECE {
-            return;
+        if es < CASI {
+            return false;
         }
         // Cuanto menos claro el «che», más tiene que ser su voz.
         let (suyo, pide) = (parecido(&sena(self.voz, dibujo), &self.suya.suena), self.suya.corte + (SEGURO - es).max(0.) / 2.);
         let porque_no = || {
             Some(if sistema::trabada() { "la sesión está trabada" } else if otro() { "otro programa usa el micrófono" } else if hablan_por_el_celular() { "está hablando por el teléfono" } else { return None })
         };
-        let (es_el, no) = (suyo >= pide, (suyo >= pide).then(porque_no).flatten());
+        let es_el = es >= PARECE && suyo >= pide;
+        let no = es_el.then(porque_no).flatten();
         let como = if let Some(no) = no { format!(", pero {no}") } else if es_el { ": se abre".into() } else { String::new() };
-        anotar(format!("su nombre: {} «che», {es:.2}; su voz, {suyo:.2} de {pide:.2}; {sobra:.0} dB arriba de lo demás{como}", if es < SEGURO { "quizás" } else { "oyó" }));
-        *ULTIMO.lock().unwrap() = Some(Ultimo { dibujo: dibujo.iter().map(|v| (v * 255.).round() as u8).collect(), cuando: ahora(), suyo });
+        anotar(format!("su nombre: {} «che», {es:.2}; su voz, {suyo:.2} de {pide:.2}; {sobra:.0} dB arriba de lo demás{como}", if es < PARECE { "apenas" } else if es < SEGURO { "quizás" } else { "oyó" }));
+        let mut u = ULTIMO.lock().unwrap();
+        if es_el || u.as_ref().is_none_or(|u| suyo > u.suyo || ahora() - u.cuando >= LO_TOCO) {
+            *u = Some(Ultimo { dibujo: dibujo.iter().map(|v| (v * 255.).round() as u8).collect(), cuando: ahora(), suyo });
+        }
+        drop(u);
         if !es_el || no.is_some() || EN_CHARLA.swap(true, Relaxed) {
-            return;
+            return false;
         }
         al_celular(r#"{"que":"lo_tome","cuerpo":"pc"}"#); // que también lo oyó, y no tiene que contestar
-        let escribe = sistema::sin_tocar() < 1500 && ahora() - self.raton.1 > 2000;
-        avisar(move |i| i.lo_llamo(escribe));
+        true
     }
+}
+
+/// Le va pasando a la charla lo que oye el mismo micrófono, desde el «che»: abrir otro tarda, y lo que uno dice pegado se perdía. Hasta que lo devuelve, que es cuando uno terminó de decirlo.
+fn prestar(a: &habla::Cola, mut son: Vec<i16>, mut llego: u64, mut mas: impl FnMut() -> Result<Vec<i16>>) -> Result<()> {
+    while PRESTA.load(Relaxed) && EN_CHARLA.load(Relaxed) {
+        if !son.is_empty() {
+            let b: Vec<u8> = son.iter().flat_map(|x| x.to_le_bytes()).collect();
+            _ = a.send((0, cosa! { "que" => "son", "t" => llego, "b" => a_base64(&b) }.to_string()));
+        }
+        dormir(DE_A.1);
+        (son, llego) = (mas()?, ahora());
+    }
+    Ok(())
 }
 
 /// Junta solo hasta dos segundos, y se lo vacía cada tanto: en silencio casi no hay trabajo.
 struct Micro {
+    otra: salida::Otra,
     cuales: IMMDeviceEnumerator,
     _abierto: IAudioClient2,
     entra: IAudioCaptureClient,
     parlantes: Option<IAudioMeterInformation>,
-}
-fn sin_cable(d: &IMMDevice) -> bool {
-    let k = PROPERTYKEY { fmtid: DEVPKEY_Device_EnumeratorName.fmtid, pid: DEVPKEY_Device_EnumeratorName.pid };
-    unsafe { d.OpenPropertyStore(STGM_READ).and_then(|p| p.GetValue(&k)) }.is_ok_and(|v| v.to_string().starts_with("BTH"))
 }
 impl Micro {
     /// `limpio`: sin lo que sale por los parlantes, como lo pide el dictado (oreja.rs). Si no, tal cual entra.
     fn abrir(limpio: bool) -> Result<Micro> {
         unsafe {
             let cuales: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+            let otra = salida::Otra::desde_ahora(&cuales)?;
             // El de siempre. Uno sin cable no: abrirlo le baja la calidad a lo que uno está escuchando. Si es ése, otro.
             let hay = cuales.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE)?;
             let todos = cuales.GetDefaultAudioEndpoint(eCapture, eConsole).into_iter().chain((0..hay.GetCount()?).filter_map(|i| hay.Item(i).ok()));
-            let c: IAudioClient2 = todos.into_iter().find(|d| !sin_cable(d)).ok_or(ERROR_NOT_FOUND)?.Activate(CLSCTX_ALL, None)?;
+            let c: IAudioClient2 = todos.into_iter().find(|d| !salida::sin_cable(d)).ok_or(ERROR_NOT_FOUND)?.Activate(CLSCTX_ALL, None)?;
             let (como, opciones) = if limpio { (AudioCategory_VoiceTyping, AUDCLNT_STREAMOPTIONS_NONE) } else { (AudioCategory_Other, AUDCLNT_STREAMOPTIONS_RAW) };
             c.SetClientProperties(&AudioClientProperties { cbSize: size_of::<AudioClientProperties>() as u32, eCategory: como, Options: opciones, ..Default::default() })?;
             let f = WAVEFORMATEX { wFormatTag: 1, nChannels: 1, nSamplesPerSec: HZ, nAvgBytesPerSec: HZ * 2, nBlockAlign: 2, wBitsPerSample: 16, cbSize: 0 };
@@ -555,8 +620,8 @@ impl Micro {
             let entra = c.GetService()?;
             c.Start()?;
             // Lo que va a un auricular sin cable no suena en la pieza.
-            let parlantes = cuales.GetDefaultAudioEndpoint(eRender, eConsole).ok().filter(|d| !sin_cable(d)).and_then(|d| d.Activate(CLSCTX_ALL, None).ok());
-            Ok(Micro { cuales, _abierto: c, entra, parlantes })
+            let parlantes = cuales.GetDefaultAudioEndpoint(eRender, eConsole).ok().filter(|d| !salida::sin_cable(d)).and_then(|d| d.Activate(CLSCTX_ALL, None).ok());
+            Ok(Micro { otra, cuales, _abierto: c, entra, parlantes })
         }
     }
     fn suenan_los_parlantes(&self) -> bool {
@@ -660,10 +725,71 @@ mod pruebas {
             assert!(s.cuadros > 1700);
         }
     }
-    /// Contra lo que da la del teléfono, sonido por sonido. `NOMBRE` es la carpeta de su prueba, y `REDES` la de las redes.
+    /// La pieza sin nadie, altura por altura, por el oído pelado y por el que saca los parlantes: sólo promedios, no guarda ni manda nada. Con eso se prueba aparte cuánto pierde un «che».
+    #[test]
+    #[ignore = "abre el micrófono"]
+    fn como_suena_la_pieza() {
+        unsafe { _ = CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let l = Lapiz::nuevo();
+        for limpio in [false, true] {
+            let (m, mut s, mut x) = (Micro::abrir(limpio).unwrap(), Suelto::nuevo(), vec![]);
+            dormir(1800);
+            m.vaciar().unwrap();
+            dormir(1800);
+            m.vaciar().unwrap(); // que se asiente
+            for _ in 0..8 {
+                dormir(1500);
+                x.extend(m.vaciar().unwrap());
+            }
+            s.oye(&l, &x, &mut |_, _, _| ());
+            let mut van = vec![vec![]; BANDAS];
+            for c in 0..(x.len() - VENTANA) / PASO {
+                let mut f = [(0f32, 0f32); FFT];
+                (0..VENTANA).for_each(|i| f[i].0 = x[c * PASO + i] as f32 * l.campana[i]);
+                l.fourier(&mut f);
+                van.iter_mut().zip(&l.alturas).for_each(|(v, (de, t))| v.push(t.iter().zip(&f[*de..]).map(|(t, (r, i))| t * (r * r + i * i)).sum::<f32>()));
+            }
+            van.iter_mut().for_each(|v| v.sort_by(f32::total_cmp));
+            let fila = |f: &dyn Fn(&[f32]) -> f32| van.iter().map(|v| format!("{:.4e}", f(v))).collect::<Vec<_>>().join(", ");
+            let en = |p: f32| move |v: &[f32]| v[(p * (v.len() - 1) as f32) as usize];
+            eprintln!(r#"{{"limpio": {limpio}, "piso": {:.2}, "cuadros": {}, "media": [{}], "q50": [{}], "q90": [{}], "q99": [{}]}}"#, s.piso, van[0].len(), fila(&|v| v.iter().sum::<f32>() / v.len() as f32), fila(&en(0.5)), fila(&en(0.9)), fila(&en(0.99)));
+        }
+    }
+    /// Con uno adelante diciendo «che»: de cada sonido, qué tan fuerte llegó, cuánto pareció un «che» y cuánto su voz, por el oído pelado y por el que saca los parlantes. Sólo números: no guarda
+    /// ni manda nada. `ISLA_RAIZ` es la isla de uno, y `SEGUNDOS`, cuánto escucha.
+    #[test]
+    #[ignore = "abre el micrófono, y hace falta uno que hable"]
+    fn su_nombre_de_verdad() {
+        let dura = std::env::var("SEGUNDOS").map_or(60, |s| s.parse().unwrap());
+        let leer = |c: &str| Red::leer(&std::fs::read(raiz().join(config("che.nombre.redes").texto()).join(c)).unwrap()).unwrap();
+        std::thread::scope(|donde| {
+            for limpio in [false, true] {
+                donde.spawn(move || {
+                    unsafe { _ = CoInitializeEx(None, COINIT_MULTITHREADED) };
+                    let (palabra, voz, l, mut s) = (leer("che.bin"), leer("voz.bin"), Lapiz::nuevo(), Suelto::nuevo());
+                    let (suya, m, t) = (conocer(&voz, &l).unwrap(), Micro::abrir(limpio).unwrap(), std::time::Instant::now());
+                    let (mut fuerzas, mut visto, como) = (vec![], 0, if limpio { "limpio" } else { "pelado" });
+                    eprintln!("{como}: pide {:.2}", suya.corte);
+                    while t.elapsed() < Duration::from_secs(dura) {
+                        dormir(DE_A.1);
+                        s.oye(&l, &m.vaciar().unwrap(), &mut |d, pico, piso| {
+                            let es = 1. / (1. + (-palabra.pasar(&d).0[0]).exp());
+                            eprintln!("{} {como}: {:.0} dB arriba de {piso:.0}; «che» {es:.2}; su voz {:.2}", ya_dice(), pico - piso, parecido(&sena(&voz, &d), &suya.suena));
+                        });
+                        (visto..s.cuadros).for_each(|k| fuerzas.push(s.fuerza[k % GUARDA] - s.pisos[k % GUARDA]));
+                        visto = s.cuadros;
+                    }
+                    fuerzas.sort_by(f32::total_cmp);
+                    let en = |p: f32| fuerzas[(p * (fuerzas.len() - 1) as f32) as usize];
+                    eprintln!("{como}: la pieza a {:.0} dB; arriba de eso, la mitad del tiempo {:.0}, el 90 % {:.0}, el 97 % {:.0}, el 99 % {:.0}", s.piso, en(0.5), en(0.9), en(0.97), en(0.99));
+                });
+            }
+        });
+    }
+    /// Contra lo que daban al entrenarlas, sonido por sonido. `NOMBRE` es la carpeta de la prueba que sale con ellas, y `REDES` la de las redes.
     #[test]
     #[ignore = "necesita la grabación de prueba y las redes, que no van en el repo"]
-    fn da_lo_mismo_que_la_del_telefono() {
+    fn da_lo_mismo_que_al_entrenarlas() {
         let carpeta = |v: &str| PathBuf::from(std::env::var(v).unwrap());
         let son: Vec<i16> = std::fs::read(carpeta("NOMBRE").join("che.pcm")).unwrap().chunks_exact(2).map(|x| i16::from_le_bytes([x[0], x[1]])).collect();
         for cual in ["che", "voz"] {

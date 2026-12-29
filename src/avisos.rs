@@ -1,7 +1,7 @@
 //! Lo que lo espera a uno, una cosa arriba de la otra contra la esquina: lo que pide un agente (un archivo en `avisos/`), los hilos de T3 que esperan algo, lo
 //! que hay para decidir y los códigos que llegan. Cada una sigue ahí hasta que se la toca, o se la saca deslizándola para la derecha. Lo que contestó un hilo se
 //! va solo cuando uno ya lo vio. Lo que llegó primero queda abajo, así nada se corre cuando llega otra. Con la barra arriba, encima va lo último que las apps
-//! dejaron en Windows.
+//! dejaron en Windows. Arriba de todo, y sólo por un momento, que se conectaron los auriculares.
 use crate::barra::*;
 use crate::config::{config, correr};
 use crate::json::Json;
@@ -79,9 +79,19 @@ const LARGO: f32 = 440.;
 const ENTRAN: usize = 14;
 const DE_APPS: usize = 6;
 const ABRE: u64 = 90_000;
+/// Lo que dura lo que se va solo.
+const PASA: u32 = 2600;
 /// Lo que hay que correrlo para que se vaya, y con qué envión (puntos por milisegundo) alcanza con mucho menos.
 const SE_VA: f32 = 90.;
 const ENVION: f32 = 0.35;
+
+/// Algo que se cuenta y se va solo: no hay nada para tocar.
+struct Pasa {
+    dibujo: &'static str,
+    texto: String,
+    dice: &'static str,
+    cual: u64,
+}
 
 struct Corrido {
     que: Que,
@@ -100,6 +110,7 @@ pub struct Esquina {
     /// Hasta cuándo se espera la ventana de lo que se acaba de abrir.
     espera: u64,
     van: Vec<Aviso>,
+    pasa: Option<Pasa>,
     /// El que se está llevando el mouse, y el último que se soltó, que vuelve a su lugar.
     corre: Option<Corrido>,
     vuelve: Option<Que>,
@@ -378,9 +389,21 @@ impl Isla {
         self.e.van = van;
         self.ver_la_esquina();
     }
-    /// La ventana está sólo mientras hay algo. Arriba de algo a pantalla completa, nada más que una charla abierta: el micrófono está prendido y se tiene que ver.
+    /// Unos auriculares o un parlante Bluetooth quedaron listos para sonar: se dice un momento y se va solo.
+    pub fn se_conecto(&mut self, texto: String, varios: bool) {
+        let (cual, dibujo) = (ventanas::numero(), if varios { "\u{E7F6}" } else { "\u{E7F5}" });
+        self.e.pasa = Some(Pasa { dibujo, texto, dice: if varios { "conectados" } else { "conectado" }, cual });
+        self.ver_la_esquina();
+        self.dentro_de(PASA, move |i| {
+            if i.e.pasa.as_ref().is_some_and(|p| p.cual == cual) {
+                i.e.pasa = None;
+                i.ver_la_esquina();
+            }
+        });
+    }
+    /// La ventana está sólo mientras hay algo. Arriba de algo a pantalla completa, nada más que una charla abierta, porque el micrófono está prendido y se tiene que ver, y lo que se va solo.
     pub fn ver_la_esquina(&mut self) {
-        let hay = |i: &Isla| i.q.esquina || !i.b.llena && (!i.e.van.is_empty() || i.b.abierta && i.recientes().next().is_some());
+        let hay = |i: &Isla| i.q.esquina || i.e.pasa.is_some() || !i.b.llena && (!i.e.van.is_empty() || i.b.abierta && i.recientes().next().is_some());
         self.ensuciar(ESQUINA);
         if hay(self) {
             return self.vistas[ESQUINA].ver(true);
@@ -425,6 +448,9 @@ impl Isla {
                 anchos.push(de_app(l, a, &self.e, der, y - ALTO_FILA));
                 y -= ALTO_FILA + ENTRE;
             }
+        }
+        if let Some(p) = &self.e.pasa {
+            anchos.push(pasa(l, p, der, y - ALTO_FILA));
         }
         self.e.abajo = anchos.into_iter().take(2).fold(0., f32::max);
         self.correr_la_esquina();
@@ -800,6 +826,19 @@ fn de_app(l: &mut Lienzo, a: &DeApp, e: &Esquina, der: f32, y: f32) -> f32 {
     w
 }
 
+fn pasa(l: &mut Lienzo, p: &Pasa, der: f32, y: f32) -> f32 {
+    let (texto, dice) = (l.mide(&p.texto, fuerte(13.5)).ceil().min(LARGO), l.mide(p.dice, letra(13.)).ceil());
+    let w = 2. + 12. + 29. + texto + 9. + dice + 16.;
+    let c = l.tarjeta("se conectó", Marco::nuevo((der - w).round(), y, w, ALTO_FILA), 20., |l| {
+        l.dibujo(Marco::nuevo(13., 10., 20., 20.), p.dibujo, 17., TEXTO);
+        l.texto_en(Marco::nuevo(42., 1., texto, ALTO_FILA - 2.), &p.texto, fuerte(13.5), TEXTO, Al::Izq);
+        l.texto_en(Marco::nuevo(42. + texto + 9., 1., dice, ALTO_FILA - 2.), p.dice, letra(13.), SUAVE, Al::Izq);
+    });
+    c.mueve.1 = RESORTE;
+    (c.nace, c.se_va) = (Some(Gesto { x: 36., ..ASOMA }), Some(ASOMA));
+    w
+}
+
 impl Isla {
     /// Para las fotos: avisos inventados.
     pub fn ensayar_avisos(&mut self, caso: &str) {
@@ -812,6 +851,10 @@ impl Isla {
         self.e = Default::default();
         self.e.van = match caso {
             "avisos" => vec![clave, otro],
+            "auriculares" => {
+                self.e.pasa = Some(Pasa { dibujo: "\u{E7F6}", texto: "Auriculares de Ana".into(), dice: "conectados", cual: 0 });
+                vec![clave]
+            }
             "se-lo-lleva" => {
                 self.e.corre = Some(Corrido { que: Que::A(Toca::Atender("3".into())), x: 60., desde: 0, alcanza: SE_VA });
                 vec![clave, otro]

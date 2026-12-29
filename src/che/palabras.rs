@@ -102,17 +102,21 @@ pub fn cuelga(t: &str) -> bool {
     let t = llano(t);
     t.contains(' ') && t.rsplit(' ').next().is_some_and(|p| es(p, CUELGAN))
 }
-/// Con él hablando: ¿es para cortarlo, o sólo dice «ajá»?
-pub fn corta(t: &str) -> bool {
+/// Con él hablando: ¿es para cortarlo, o sólo dice «ajá»? Si lo está saludando, alcanza con una palabra.
+pub fn corta(t: &str, saluda: bool) -> bool {
     let p: Vec<&str> = t.split(' ').filter(|p| !p.is_empty()).collect();
-    p.iter().any(|p| es(p, FRENAN)) || p.len() >= 2 && !p.iter().all(|p| es(p, ACUSAN))
+    p.iter().any(|p| es(p, FRENAN)) || (saluda || p.len() >= 2) && !p.iter().all(|p| es(p, ACUSAN))
 }
 
-/// ¿Es su propia voz, que volvió por el micrófono? Sus palabras, en el mismo orden.
+/// ¿Es su propia voz, que volvió por el micrófono? Sus palabras, en el mismo orden. La última puede haber llegado por la mitad.
 pub fn eco(oyo: &str, dijo: &str) -> bool {
     let (oyo, dijo) = (llano(oyo), llano(dijo));
     let (n, d): (Vec<_>, Vec<_>) = (oyo.split(' ').collect(), dijo.split(' ').collect());
-    let mejor = (0..n.len()).flat_map(|i| (0..d.len()).map(move |j| (i, j))).map(|(i, j)| n[i..].iter().zip(&d[j..]).take_while(|(a, b)| a == b).count()).max().unwrap_or(0);
+    let van = |(i, j): (usize, usize)| {
+        let k = n[i..].iter().zip(&d[j..]).take_while(|(a, b)| a == b).count();
+        k + (k >= 2 && i + k + 1 == n.len() && d.get(j + k).is_some_and(|p| p.starts_with(n[i + k]))) as usize
+    };
+    let mejor = (0..n.len()).flat_map(|i| (0..d.len()).map(move |j| (i, j))).map(van).max().unwrap_or(0);
     mejor == n.len() || mejor >= 3 && mejor as f32 >= n.len() as f32 * 0.7
 }
 
@@ -241,8 +245,10 @@ mod pruebas {
             assert!(!afirma(t), "no es un sí: {t}");
         }
         assert!(cuelga("fijate si el") && !cuelga("fijate eso") && !cuelga("de"));
-        assert!(corta("no") && corta("che pero qué") && !corta("aja si") && !corta("bueno"));
+        assert!(corta("no", false) && corta("che pero qué", false) && !corta("aja si", false) && !corta("bueno", false));
+        assert!(corta("fijate", true) && !corta("fijate", false) && !corta("che", true) && !corta("", true));
         assert!(eco("cinco según el sistema", "Cincuenta y cinco, según el sistema.") && !eco("cuántos hay de", "Cincuenta y cinco, según el sistema."));
+        assert!(eco("Se me cor", "Se me corta la voz, bancame.") && !eco("se me ocurre", "Se me corta la voz, bancame.") && !eco("no", "Nosotros dos."));
     }
     #[test]
     fn frases() {

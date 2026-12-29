@@ -112,7 +112,13 @@ fn sacar(texto: &str) -> String {
         if patron!(r"^(19|20)\d\d$", false).coincide(&v) {
             puntos += 60;
         }
-        if (c.start == 0 || t[c.start - 1] == 10) && (c.end == t.len() || t[c.end] == 10) {
+        // Solo en su renglón, aunque venga citado. Si el de arriba habla del código, lo largo de esa frase no cuenta.
+        let renglon = |hasta: usize| t[..hasta].iter().rposition(|&x| x == 10).map_or(0, |n| n + 1);
+        let ini = renglon(c.start);
+        if t[ini..c.start].iter().all(|x| [32, 62].contains(x)) && (c.end == t.len() || t[c.end] == 10) {
+            if i > 0 && claves[i - 1].start >= renglon(ini.saturating_sub(1)) {
+                puntos = puntos.min(60);
+            }
             puntos -= 20;
         }
         if puntos < menos {

@@ -11,7 +11,7 @@ Donde dice **programa** va una lista con el ejecutable y lo que lleva: `["C:/rut
 | `atajos` | Con qué se abren y se cierran, además de la tecla de Windows: `{ "lupa": "S", "che": "Alt+C" }`. Puede llevar `Alt`, `Ctrl` y `Mayús` |
 | `clima.latitud`, `clima.longitud` | La temperatura de afuera, de Open-Meteo |
 | `musica.programas` | Sólo estos programas cuentan, por una parte de su nombre: `["Spotify"]`. Sin esto, cualquiera menos los de chat. Las páginas entran igual, si dicen qué tema es y de quién y no dura menos de un minuto |
-| `musica.siempre` | El id de tu reproductor en Windows (lo da `Get-StartApps`). Su pastilla queda aunque esté cerrado, y de ahí se lo abre |
+| `musica.siempre` | El id de tu reproductor en Windows (lo da `Get-StartApps`). Abierto está en la pastilla y no en la fila. Cerrado es un ícono más, y tocarlo lo abre |
 | `musica.colgar` | `{ "ancho": 384, "alto": 700, "costado": 8, "arriba": 30 }`. Al tocar la pastilla, la ventana del reproductor cuelga de la barra con ese tamaño. `costado` es el borde invisible de la ventana y `arriba` la tira de sus botones, que no se ve |
 | `archivos.donde` | Las carpetas donde busca la lupa. Sin esto, Escritorio, Descargas, Documentos, Imágenes, Videos, Música y OneDrive |
 | `archivos.fuera` | Nombres de carpetas que no mira |
@@ -111,7 +111,7 @@ Con el servicio de [Che](https://github.com/eliaschofo/che) corriendo en esta PC
 | `che.cabeza` | Dónde está `claude.exe`. Sin esto lo busca en el `PATH`. Corre sin pedirte permiso, y lo único que puede usar es la búsqueda en la web y las herramientas que le dé el servicio |
 | `che.modelo`, `che.fuerza` | El modelo y su esfuerzo |
 | `che.ritmo` | Qué tan rápido habla. 1 es como viene la voz |
-| `che.nombre.redes` | La carpeta con `che.bin` y `voz.bin`, para que se abra diciendo «che». No vienen, porque salieron de sonidos que no se pueden redistribuir. Si entrenás las tuyas, el formato y lo que miran están en el [léeme de Che](https://github.com/eliaschofo/che#readme), y sirven para los dos |
+| `che.nombre.redes` | La carpeta con `che.bin` y `voz.bin`, para que se abra diciendo «che». No vienen, porque salieron de sonidos que no se pueden redistribuir. Si entrenás las tuyas, el formato es el del [léeme de Che](https://github.com/eliaschofo/che#readme) y lo que miran está en [nombre.rs](src/nombre.rs): el mismo dibujo que en el teléfono, pero sin los graves, que en una notebook son del ventilador. Por eso las del teléfono acá oyen mal |
 | `che.nombre.celular` | Opcional. La dirección del servicio de Che, para que el teléfono se calle cuando ya contestó la PC y para traer los «che» que fue aprendiendo |
 
 Para oír su nombre tiene que conocerte: `datos/nombre/nombre` lleva los dibujos de los diez «che» que le dijiste al teléfono. Oye mientras estás usando la PC y no manda nada de lo que oye. De los últimos veinte «che» que reconoció guarda el dibujo, en `datos/nombre/de-aca`, para conocerte mejor. Nunca abre el micrófono de un auricular Bluetooth. Se apaga con el botón derecho, en el botón de Che.

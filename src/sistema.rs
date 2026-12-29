@@ -363,27 +363,7 @@ pub fn a_mapa(f: &Foto) -> Option<HBITMAP> {
         Some(b)
     }
 }
-/// Lo que muestra la pantalla en ese pedazo, uno de cada nueve puntos.
-pub fn lo_que_se_ve(x: i32, y: i32, w: i32, h: i32) -> Vec<u32> {
-    unsafe {
-        let pantalla = GetDC(None);
-        let d = CreateCompatibleDC(Some(pantalla));
-        let como = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
-        let (mut bits, mut v) = (std::ptr::null_mut(), vec![]);
-        if let Ok(b) = CreateDIBSection(Some(d), &como, DIB_RGB_COLORS, &mut bits, None, 0) {
-            let era = SelectObject(d, b.into());
-            if BitBlt(d, 0, 0, w, h, Some(pantalla), x, y, SRCCOPY).is_ok() {
-                let p = std::slice::from_raw_parts(bits as *const u32, (w * h) as usize);
-                v = (0..h).step_by(3).flat_map(|j| (0..w).step_by(3).map(move |i| p[(j * w + i) as usize])).collect();
-            }
-            SelectObject(d, era);
-            _ = DeleteObject(b.into());
-        }
-        _ = DeleteDC(d);
-        ReleaseDC(None, pantalla);
-        v
-    }
-}
+
 /// Los puntos de un mapa de bits de Windows, que vienen de abajo para arriba.
 pub fn de_mapa(b: HBITMAP) -> Option<Arc<Foto>> {
     unsafe {

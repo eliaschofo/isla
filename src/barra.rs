@@ -101,6 +101,8 @@ pub struct Barra {
     pub escucha: Option<(u64, u64)>,
     /// Si con las otras subió el nombre entero. Queda como estaba al subir: que aparezca después las correría de lugar.
     nombre_entero: Option<bool>,
+    /// El último que estuvo en la pastilla: es lo que se ve mientras ella vuelve a la fila.
+    ultimo: Option<Arc<Disco>>,
     /// Cuántas veces tomó el teclado.
     escrituras: u32,
     /// Cuándo se clavó en la memoria lo que ya había usado.
@@ -137,12 +139,16 @@ impl Isla {
         let w = l.va("ancho", self.fila().largo(), if self.b.abierta { RESORTE } else { Forma::Ya }).round();
         let x = ((ANCHO - w) / 2.).round();
         self.islita(l, "medio", Marco::nuevo(x, y, w, MUELLE), 30., |l| self.apps(l));
-        let mut a = x;
-        if let Some(d) = self.discos.first() {
-            a -= ENTRE + DISCO;
-            self.islita(l, "disco", Marco::nuevo(a, y, DISCO, MUELLE), 26., |l| self.pastilla(l, d, DISCO));
+        // La pastilla sale del ícono de su programa, y cuando no queda ninguna vuelve a él. La de uno que no está en la fila crece al lado.
+        let t = l.va("pastilla", !self.discos.is_empty() as u8 as f32, if self.b.abierta { RESORTE } else { Forma::Ya });
+        if let Some(d) = self.discos.first().or(self.b.ultimo.as_ref().filter(|_| t > 0.01)) {
+            let (de, a) = (self.su_lugar(d).map_or(x - ENTRE - MUELLE, |c| x + c - (MUELLE - CELDA) / 2.), x - ENTRE - DISCO);
+            let m = Marco::nuevo((de + (a - de) * t).round(), y, (MUELLE + (DISCO - MUELLE) * t).round(), MUELLE);
+            let va = |l: &mut Lienzo| self.pastilla(l, d, DISCO);
+            let c = self.islita(l, "disco", m, 26., |l| if m.w < DISCO { l.recortado(Marco::nuevo(1., 1., m.w - 2., TAPA), 19., va) } else { va(l) });
+            (c.nace, c.se_va) = (Some(ASOMA), Some(ASOMA));
         }
-        self.islita(l, "maquina", Marco::nuevo(a - ENTRE - MAQUINA, y, MAQUINA, MUELLE), 23., |l| self.maquina(l));
+        self.islita(l, "maquina", Marco::nuevo((x - t * (ENTRE + DISCO)).round() - ENTRE - MAQUINA, y, MAQUINA, MUELLE), 23., |l| self.maquina(l));
         self.islita(l, "reloj", Marco::nuevo(x + w + ENTRE, y, 108., MUELLE), 26., |l| self.reloj(l));
         let mandos = self.mandos();
         self.islita(l, "mandos", Marco::nuevo(x + w + 2. * ENTRE + 108., y, 14. + 44. * mandos.len() as f32, MUELLE), 23., |l| self.los_mandos(l, &mandos));
@@ -156,6 +162,10 @@ impl Isla {
             let m = self.en_la_barra(self.la_red());
             o.capa("red", m, 0., |l| l.caja(Marco::nuevo(0., 0., m.w, m.h), 0., Tinta(0x01000000)));
         }
+        // Lo que cuelga va atrás: el menú de su pastilla cae encima, y ahí se lo toca.
+        self.dibujar_colgada(&mut o);
+        self.dibujar_celu(&mut o);
+        self.dibujar_procesos(&mut o, l.lugar_de("maquina").unwrap_or_default());
         if self.b.abierta {
             let sobre = match &self.b.sobre {
                 Some(Sobre::Boton(q)) => l.lugar(q),
@@ -174,16 +184,15 @@ impl Isla {
                 Arriba::Panel(p) => self.panel(&mut o, l, p, medio),
             }
         }
-        self.dibujar_colgada(&mut o);
-        self.dibujar_celu(&mut o);
-        self.dibujar_procesos(&mut o, l.lugar_de("maquina").unwrap_or_default());
         l.debajo(o);
         self.d.vuela = None;
     }
 
     /// Todas suben juntas, la del medio un poco más rápido: se siente como una ola y no como un bloque.
-    fn islita(&self, l: &mut Lienzo, clave: &'static str, m: Marco, fuerza: f32, f: impl FnOnce(&mut Lienzo)) {
-        l.tarjeta(clave, m, 20., f).mueve.1 = if self.b.abierta { Forma::Resorte(fuerza, 0.82) } else { Forma::Arranca(130.) };
+    fn islita<'a>(&self, l: &'a mut Lienzo, clave: &'static str, m: Marco, fuerza: f32, f: impl FnOnce(&mut Lienzo)) -> &'a mut Capa {
+        let c = l.tarjeta(clave, m, 20., f);
+        c.mueve.1 = if self.b.abierta { Forma::Resorte(fuerza, 0.82) } else { Forma::Arranca(130.) };
+        c
     }
     /// El fondo del botón que tiene el mouse encima. Es uno solo por islita: se desliza de uno a otro.
     fn resalte(l: &mut Lienzo, clave: &'static str, m: Option<Marco>) {
@@ -400,11 +409,25 @@ impl Isla {
         sueltas.truncate(SUELTAS);
         (fijas, sueltas)
     }
-    /// El de siempre se abre desde la música aunque en la pastilla haya otro. Si tiene una ventana suelta va también con las demás, que si no se pierde.
+    /// El de siempre, abierto, está en la música aunque en la pastilla haya otro. Si tiene una ventana suelta va también con las demás, que si no se pierde.
     fn esta_en_la_musica(&self, a: &App) -> bool {
-        a.clave == musica::siempre().to_lowercase() && a.ventanas.iter().all(|h| self.c.puesta && *h == self.c.ventana)
+        a.clave == musica::siempre().to_lowercase() && self.discos.iter().any(|d| d.de_siempre()) && a.ventanas.iter().all(|h| self.c.puesta && *h == self.c.ventana)
+    }
+    /// Dónde está en la fila, o dónde iría, el ícono fijo de lo que suena.
+    fn su_lugar(&self, d: &Disco) -> Option<f32> {
+        let (a, fijas) = (self.app_de(d).filter(|a| a.fija && d.navegador.is_none())?, self.a_la_vista().0);
+        let antes = self.ventanas.apps.iter().take_while(|x| x.id != a.id).filter(|x| fijas.iter().any(|f| f.id == x.id)).count();
+        Some(self.fila().lugar(true, antes))
+    }
+    /// El medio de la pastilla en la pantalla, cuando la barra termina de acomodarse.
+    pub fn percha(&self) -> f32 {
+        (self.pantalla().0 - self.fila().largo() - DISCO) / 2. - ENTRE
     }
     /// La app de lo que suena acá: su programa, o el navegador donde está la página.
+    pub fn icono_de_siempre(&self) -> Option<&Arc<Foto>> {
+        let clave = musica::siempre().to_lowercase();
+        self.ventanas.apps.iter().find(|a| a.clave == clave)?.icono.as_ref()
+    }
     fn app_de(&self, d: &Disco) -> Option<&App> {
         let clave = d.app.to_lowercase();
         self.ventanas.apps.iter().filter(|_| d.donde == Donde::Aca).find(|a| a.clave == clave || d.navegador.is_some_and(|n| a.exe.ends_with(&format!("\\{n}"))))
@@ -455,6 +478,8 @@ impl Isla {
                     }
                     if self.c.ventana != 0 {
                         v.push((format!("Cerrar {}", a.nombre), Orden::CerrarLaColgada));
+                    } else if a.fija && !self.esta_en_la_musica(a) {
+                        v.push(("Sacar de la barra".into(), Orden::Sacar(id)));
                     }
                 } else {
                     let se_abre = !a.abrir.is_empty(); // un sitio está mientras está su ventana
@@ -721,6 +746,9 @@ impl Isla {
         let (abre, suyas, f) = (a.abrir.clone(), a.ventanas.clone(), self.b.adelante);
         if a.carpeta {
             return self.abrir_lupa(&abre);
+        }
+        if colgada::hay() && suyas.is_empty() && a.clave == musica::siempre().to_lowercase() {
+            return self.ver_colgada(false);
         }
         self.abrir(false);
         self.despues.push(Box::new(move || ventanas::tocar(abre, suyas, f)));
@@ -1128,10 +1156,16 @@ impl Isla {
         self.ensuciar(BARRA);
     }
     pub fn suena(&mut self, mut son: Vec<Arc<Disco>>) {
+        // Cerrado, el de siempre es un ícono más: al abrirlo salta a la pastilla, y al cerrarlo vuelve.
+        let abierto = self.c.abierta() || self.ventanas.apps.iter().any(|a| a.clave == musica::siempre().to_lowercase() && !a.ventanas.is_empty());
+        son.retain(|d| abierto || d.atiende() || !d.de_siempre());
         if self.c.puesta || self.c.abriendo() {
             son.sort_by_key(|d| !d.de_siempre()); // la pastilla es la de lo que cuelga de ella
         } else if self.b.escucha.is_some() {
             son = musica::en_su_lugar(&self.discos, son);
+        }
+        if son.is_empty() && let Some(d) = self.discos.first() {
+            self.b.ultimo = Some(Arc::new(d.sin_tapa()));
         }
         self.discos = son;
         self.ensuciar(BARRA);

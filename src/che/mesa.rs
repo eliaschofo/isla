@@ -6,6 +6,7 @@ use super::charla::Oido;
 use super::palabras::*;
 use super::puerta::{Puerta, texto};
 use super::sabe::{Sabe, cuando, es, reloj};
+use super::saludo::Saludo;
 use super::*;
 use crate::util::hora;
 use std::collections::VecDeque;
@@ -62,6 +63,8 @@ pub struct Dicho {
     pub voz: bool,
     pub pregunta: bool,
     pub callado: bool,
+    /// Lo que contesta cuando lo llaman y nada más: con cualquier cosa que uno diga, no va.
+    pub saluda: bool,
     cerrado: bool,
 }
 
@@ -102,6 +105,9 @@ pub struct Che {
     arranco: bool,
     contado_voz: Option<bool>,
     corte: String,
+    /// El que está listo, y el que le salió: la cabeza se entera con lo próximo que uno diga.
+    saludo: Saludo,
+    saludo_con: String,
     falta: String,
     permiso: (String, u64),
     pregunto: bool,
@@ -119,6 +125,8 @@ pub struct Che {
     vez: u32,
     pub(super) oido: Option<Oido>,
     pub(super) boca: Option<Boca>,
+    /// Cuándo se calló, porque terminó o porque lo callaron.
+    pub(super) callo: u64,
     pub(super) estado: u8,
     pub(super) conto: u64,
 }
@@ -138,6 +146,8 @@ const CALLADOS: [u64; 4] = [25_000, 2 * 60_000, 6 * 60_000, 15 * 60_000];
 const SE_CALLARON: &str = "(Hace un rato que no se dicen nada, y el micrófono sigue prendido. Si ya habían terminado, `cortar`. Si te pidió que te quedes en línea o le toca a él contestarte, no. En los dos casos, sin decir nada: «·».)";
 // Antes de cortar: un respiro después de lo último, a ver qué es si uno está diciendo algo, y lo que se espera a una voz que no llega.
 const UN_RATO: u64 = 120;
+/// Lo llamaron, saludó y nadie siguió: capaz que no era para él. Es lo que espera en el teléfono.
+const NADIE: u64 = 12_000;
 const UNA_PALABRA: u64 = 900;
 const NO_LLEGA: u64 = 6000;
 const SIN_SABER: &str = "sin saber cómo salió";
@@ -176,6 +186,8 @@ impl Che {
             arranco: false,
             contado_voz: None,
             corte: String::new(),
+            saludo: Saludo::leer(),
+            saludo_con: String::new(),
             falta: String::new(),
             permiso: (String::new(), 0),
             pregunto: false,
@@ -188,6 +200,7 @@ impl Che {
             vez: 0,
             oido: None,
             boca: None,
+            callo: 0,
             estado: 0,
             conto: 0,
         }
@@ -230,7 +243,7 @@ impl Che {
                     None => {}
                 }
             }
-            Ev::Cuadro(vez, s) => self.cuadro(vez, s),
+            Ev::Cuadro(vez, ya, s) => self.cuadro(vez, ya, s),
             Ev::Sordo(vez, por) => self.sordo(vez, por),
             Ev::Escribe(via, l) => self.escribieron(via, l),
             Ev::Boca(p) => self.de_la_boca(p),
@@ -244,18 +257,17 @@ impl Che {
             Orden::Llamar { oye, n, che } => {
                 self.llamada = n;
                 self.abrir();
-                self.oir(oye);
-                if che {
-                    self.dijo("Che", true);
-                }
+                self.oir(oye, che);
             }
+            Orden::Son(s, ya) => self.prestado(&s, ya),
             Orden::Texto(t) => {
                 self.abrir();
-                self.dijo(t.trim(), false);
+                (self.avisa)(cosa! { "que" => "suyo", "t" => t.trim(), "fin" => true });
+                self.pedir(t.trim().into(), false, ahora());
             }
             Orden::Oye(si) => {
                 if self.abierta {
-                    self.oir(si);
+                    self.oir(si, 0);
                 }
             }
             Orden::Grande(si) => {
@@ -273,21 +285,17 @@ impl Che {
         }
     }
 
-    fn dijo(&mut self, t: &str, voz: bool) {
-        (self.avisa)(cosa! { "que" => "suyo", "t" => t, "fin" => true });
-        self.pedir(t.to_string(), voz, ahora());
-    }
-
     // --- el cable ---
 
     fn del_cable(&mut self, l: Llega) {
         match l {
             Llega::Esta(si) => {
-                self.hay_cable = si;
+                let estaba = std::mem::replace(&mut self.hay_cable, si);
                 if si && self.abierta {
                     self.contar_que_hay_charla();
                 }
-                if !si {
+                if !si && estaba {
+                    self.saludo.llega = 0;
                     // Lo que faltaba sonar no va a llegar: se lee.
                     self.dichos.iter_mut().for_each(|d| d.voz = false);
                     if let Some(b) = &self.boca {
@@ -295,6 +303,7 @@ impl Che {
                     }
                 }
             }
+            Llega::Sonido(id, son) if id == self.saludo.llega => self.saludo.sumar(&son),
             Llega::Sonido(id, son) => {
                 let vale = self.dichos.iter().any(|d| d.id == id && !d.callado);
                 if let Some(b) = self.boca.as_ref().filter(|_| vale) {
@@ -344,6 +353,9 @@ impl Che {
                 }
                 "sinvoz" => {
                     let id = d.en("id").num().unwrap_or(0.) as u32;
+                    if id == self.saludo.llega {
+                        self.saludo.llega = 0;
+                    }
                     if let Some(x) = self.dichos.iter_mut().find(|x| x.id == id) {
                         x.voz = false;
                     }
@@ -366,6 +378,8 @@ impl Che {
         (self.abierta, self.arranco, self.contado_voz) = (true, false, None);
         (self.corta, self.hablaron, self.miro) = (None, ahora(), 0);
         self.quedaba.clear();
+        self.saludo.probo = false;
+        self.saludo_con.clear();
         if hora() - self.cerro > EN_PIE {
             self.pregunto = false;
             self.falta.clear();
@@ -420,7 +434,8 @@ impl Che {
         }
     }
 
-    fn oir(&mut self, si: bool) {
+    /// `llamo`: a qué hora terminó de decir «che», si lo llamó así.
+    fn oir(&mut self, si: bool, llamo: u64) {
         if si == self.oido.is_some() {
             return;
         }
@@ -428,12 +443,12 @@ impl Che {
             (self.hablaron, self.miro) = (ahora(), 0);
             self.vez += 1;
             self.boca.get_or_insert_with(|| Boca::abrir(self.entra.clone()));
-            self.oido = Some(Oido::abrir(self.vez, &self.sabe.nombres, self.entra.clone()));
+            self.oido = Some(Oido::abrir(self.vez, &self.sabe.nombres, self.entra.clone(), llamo));
         } else if let Some(o) = self.oido.take()
             && !o.dice.is_empty()
             && !self.sonando()
         {
-            self.pedir(o.dice.clone(), true, o.ultima_voz);
+            self.pedir(o.dice.clone(), true, o.pieza.ultima_voz);
         }
         (self.avisa)(cosa! { "que" => "oye", "si" => self.oido.is_some() });
     }
@@ -445,10 +460,14 @@ impl Che {
         // Lo que ya dijo y no llegó a salir, sale: deja el encargo y se va.
         let queda = self.oido.take().filter(|_| !self.sonando()).map_or(String::new(), |o| o.dice.clone());
         self.arrepentir();
+        self.no_saludar();
+        if self.solo_saludo() {
+            self.pregunto = false; // el saludo no le deja nada por contestar
+        }
         self.callar_voz();
         (self.abierta, self.boca, self.estado, self.ultimo, self.cerro) = (false, None, 0, ahora(), hora());
         self.llegaron.clear();
-        if !queda.is_empty() && !llama(&queda) && !chau(&queda) && !frena(&queda) && (self.pregunto || !self.falta.is_empty() || self.sabe.espera_que_conteste() || !acusa(&queda)) {
+        if !queda.is_empty() && !llama(&queda) && !chau(&queda) && !frena(&queda) && (self.le_toca() || !acusa(&queda)) {
             self.dio_su_si(&queda);
             self.renglones.push((true, queda.clone()));
             let mut r = self.nueva(queda + SE_FUE, true, false);
@@ -468,9 +487,9 @@ impl Che {
         if self.abierta || self.va.as_ref().is_some_and(|r| r.dejada) || self.sigue.is_some() || self.renglones.is_empty() {
             return;
         }
-        let t: Vec<String> = std::mem::take(&mut self.renglones).into_iter().map(|(suyo, t)| if suyo { format!("—{t}") } else { format!("**Che:** {t}") }).collect();
-        let t = t.join("\n");
-        if t.contains('—') {
+        let son = std::mem::take(&mut self.renglones);
+        if son.iter().any(|(suyo, t)| *suyo && !llama(t)) {
+            let t = son.into_iter().map(|(suyo, t)| if suyo { format!("—{t}") } else { format!("**Che:** {t}") }).collect::<Vec<_>>().join("\n");
             self.cable.encargar("dejar", cosa! { "hilo" => self.sabe.hilo.as_str(), "texto" => format!("📞 {}\n\n{t}\n\n(Lo que hablaron recién por la compu. Ya está contestado: respondé sólo «·».)", reloj(self.empezo)) });
             self.pasada = format!("[lo último que hablaron acá · {}]\n{t}", reloj(self.empezo));
         }
@@ -489,18 +508,23 @@ impl Che {
             self.latir_charla();
         }
         if let Some(r) = &mut self.va
-            && (r.firme && r.suyo && r.voz && !r.cortada && !r.relleno && r.todo.is_empty() && ya > r.desde + RELLENO && ya > self.pedido + 300)
+            && (r.firme && r.suyo && r.voz && !r.cortada && !r.relleno && r.todo.is_empty() && !llama(&r.pidio) && ya > r.desde + RELLENO && ya > self.pedido + 300)
         {
             r.relleno = true;
             let d = self.abrir_dicho(true);
             self.decir_en(d, VA[ya as usize % VA.len()]);
             self.cerrar_dicho(Some(d));
         }
-        let habla = self.oido.as_ref().is_some_and(|o| !o.dice.is_empty() || o.hay_voz);
+        let habla = self.oido.as_ref().is_some_and(|o| !o.dice.is_empty() || o.pieza.hay_voz || o.llamo > 0);
         if self.abierta && self.va.is_none() && self.sigue.is_none() && self.pronta.is_none() && !habla && !self.sonando() && ya > self.ultimo + 800 && let Some((t, fotos)) = self.llegaron.pop_front() {
             let voz = self.boca.is_some() && self.contado_voz == Some(true);
             let mut r = self.nueva(t, false, voz);
             (r.firme, r.fotos) = (true, fotos);
+            self.preguntar(r);
+        }
+        if !self.abierta && self.hay_cable && self.saliendo.is_none() && self.va.is_none() && self.sigue.is_none() && !self.sabe.guion.is_empty() && !self.saludo.hay() && self.saludo.llega == 0 && !std::mem::replace(&mut self.saludo.probo, true) {
+            let mut r = self.nueva(self.saludo.pide(), false, false);
+            (r.callada, r.firme, self.saludo.piensa) = (true, true, r.n);
             self.preguntar(r);
         }
         if self.va.is_some() || self.sonando() || habla {
@@ -540,12 +564,16 @@ impl Che {
     }
     fn ver_si_corta(&mut self) {
         let Some(o) = self.oido.as_ref().filter(|_| self.abierta) else { return self.no_corta() };
-        let (ya, hay_voz, dice) = (ahora(), o.hay_voz, o.dice.clone());
+        let (ya, hay_voz, dice) = (ahora(), o.pieza.hay_voz, o.dice.clone());
         if self.sonando() || !dice.is_empty() || self.va.as_ref().is_some_and(|r| !r.callada) {
             (self.hablaron, self.miro) = (ya, 0);
         }
         let quieta = self.va.is_none() && self.sigue.is_none() && self.pronta.is_none();
         let Some(desde) = self.corta else {
+            if quieta && self.solo_saludo() && ya > self.hablaron + NADIE {
+                anotar("Che cortó: lo llamaron y nadie siguió");
+                return self.cerrar();
+            }
             if quieta && self.llegaron.is_empty() && CALLADOS.get(self.miro).is_some_and(|n| ya > self.hablaron + n) {
                 self.miro += 1;
                 if self.puede_cortar() {
@@ -578,7 +606,8 @@ impl Che {
         if t.is_empty() {
             return;
         }
-        let preguntaba = std::mem::take(&mut self.pregunto) || !self.falta.is_empty() || self.sabe.espera_que_conteste();
+        let preguntaba = self.le_toca();
+        self.pregunto = false;
         self.dio_su_si(&t);
         self.pedido = ahora();
         let (decide, trabaja) = (voz && self.puede_cortar() && despide(&t), self.trabaja());
@@ -598,7 +627,7 @@ impl Che {
             self.quedaba = t; // lo sabe apenas termine
             return self.arrepentir();
         }
-        if !decide && !preguntaba && (acusa(&t) || murmura(&t) && trabaja) {
+        if !decide && !preguntaba && (acusa(&t) && !llama(&t) || murmura(&t) && trabaja) {
             return self.arrepentir(); // un «dale» suelto no pide nada, y un «capaz» o un «disculpá» no le cortan lo que está haciendo
         }
         self.renglones.push((true, t.clone()));
@@ -614,9 +643,43 @@ impl Che {
             return self.soltar(false);
         }
         self.arrepentir();
+        if llama(&t) && !preguntaba && !trabaja && self.renglones.len() == 1 && let Some((t, son)) = self.saludo.usar() {
+            return self.saludar(t, &son, voz, desde);
+        }
         let mut r = self.nueva(t, true, voz);
         (r.firme, r.desde) = (true, desde);
         self.preguntar(r);
+    }
+    /// Le preguntó algo, o algo espera su sí: hasta una palabra suelta contesta.
+    pub(super) fn le_toca(&self) -> bool {
+        self.pregunto || !self.falta.is_empty() || self.sabe.espera_que_conteste()
+    }
+    /// Todavía no se dijeron nada.
+    pub(super) fn recien(&self) -> bool {
+        self.renglones.is_empty()
+    }
+    pub(super) fn hay_saludo(&self) -> bool {
+        self.saludo.hay() && self.recien()
+    }
+    /// Lo llamaron, saludó, y ahí quedó.
+    fn solo_saludo(&self) -> bool {
+        self.dichos.last().is_some_and(|d| d.saluda) && self.renglones.iter().all(|(suyo, t)| !suyo || llama(t))
+    }
+    /// Lo llamó y nada más: sale lo que tenía guardado.
+    fn saludar(&mut self, t: String, son: &[u8], voz: bool, desde: u64) {
+        anotar(format!("Che contestó con lo que tenía listo, a {} ms", ahora().saturating_sub(desde)));
+        let id = self.otro_dicho(voz); // el sonido ya está acá: no hace falta el cable
+        if let Some(d) = self.dichos.last_mut() {
+            (d.texto, d.saluda, d.cerrado, d.pregunta) = (t.clone(), true, true, t.ends_with('?'));
+            self.pregunto = d.pregunta;
+            if d.voz && let Some(b) = &self.boca {
+                b.sumar(id, son);
+                b.entera(id);
+            }
+        }
+        self.mostrar(id);
+        self.renglones.push((false, t.clone()));
+        self.saludo_con = t;
     }
 
     /// Si algo esperaba su sí y lo dio, vale para eso, una vez y por un rato.
@@ -632,7 +695,7 @@ impl Che {
         if !matches!(self.como(&t), Como::Ociosa) || self.va.as_ref().is_some_and(|r| r.firme && !r.callada && !r.cortada) {
             return; // ya está en eso, o es una orden suelta, o está con otra cosa: eso no se corta por las dudas
         }
-        if !self.pregunto && self.falta.is_empty() && !self.sabe.espera_que_conteste() && acusa(&t) && !(self.puede_cortar() && despide(&t)) {
+        if !self.le_toca() && acusa(&t) && !llama(&t) && !(self.puede_cortar() && despide(&t)) {
             return;
         }
         self.arrepentir();
@@ -696,6 +759,9 @@ impl Che {
     }
 
     pub(super) fn callar_voz(&mut self) {
+        if self.sonando() {
+            self.callo = ahora();
+        }
         if let Some(b) = &self.boca {
             b.callar();
         }
@@ -707,6 +773,18 @@ impl Che {
         }
     }
 
+    /// Lo estaba por saludar y dijo qué quiere: el saludo no va.
+    pub(super) fn no_saludar(&mut self) {
+        let saluda = |r: &Respuesta| r.firme && r.suyo && !r.cortada && llama(&r.pidio);
+        self.sigue.take_if(|r| saluda(r));
+        if self.va.as_ref().is_some_and(saluda) {
+            self.cortar(false);
+        }
+        if self.dichos.iter().any(|d| d.saluda && d.voz && !d.callado) {
+            self.callar_voz();
+        }
+    }
+
     /// Le habló encima. `oyo`: cuánto de lo que decía llegó a oírse.
     pub(super) fn interrumpieron(&mut self, id: u32, oyo: &str) {
         self.callar_voz();
@@ -714,9 +792,9 @@ impl Che {
             self.a_medias(r);
         }
         self.cortar(false);
-        let t = self.dichos.iter().find(|d| d.id == id).map_or("", |d| &d.texto);
-        if oyo.len() + 12 >= t.len() {
-            return; // le faltaba nada
+        let (t, saluda) = self.dichos.iter().find(|d| d.id == id).map_or(("", false), |d| (&d.texto, d.saluda));
+        if saluda || oyo.len() + 12 >= t.len() {
+            return; // le faltaba nada, o era el saludo
         }
         let ultimas: Vec<&str> = oyo.split(' ').rev().take(6).collect();
         self.corte = if oyo.is_empty() { "Te cortó antes de que se oyera tu respuesta.".into() } else { format!("Te cortó cuando ibas por «…{}».", ultimas.into_iter().rev().collect::<Vec<_>>().join(" ")) };
@@ -787,6 +865,9 @@ impl Che {
         if de.suyo && !de.callada {
             n.push(if de.voz { "Te lo dijo hablando: lo escribió el dictado." } else { "Te lo escribió a mano." }.into());
             self.contado_voz = Some(de.voz);
+        }
+        if !de.callada && !self.saludo_con.is_empty() {
+            n.push(format!("Te llamó, y le salió lo que tenías guardado: «{}».", std::mem::take(&mut self.saludo_con)));
         }
         if !self.corte.is_empty() {
             n.push(std::mem::take(&mut self.corte));
@@ -871,6 +952,9 @@ impl Che {
             return;
         }
         let d = *r.dicho.get_or_insert_with(|| self.abrir_dicho(r.voz));
+        if let Some(d) = self.dichos.iter_mut().find(|x| x.id == d) {
+            d.saluda = r.suyo && llama(&r.pidio);
+        }
         self.decir_en(d, f);
         if !r.fotos.is_empty() {
             self.muestra(std::mem::take(&mut r.fotos));
@@ -899,12 +983,15 @@ impl Che {
     }
 
     fn abrir_dicho(&mut self, voz: bool) -> u32 {
+        self.otro_dicho(voz && self.hay_cable)
+    }
+    fn otro_dicho(&mut self, voz: bool) -> u32 {
         self.n += 1;
-        let voz = voz && self.hay_cable && self.boca.is_some();
+        let voz = voz && self.boca.is_some();
         if let Some(b) = self.boca.as_ref().filter(|_| voz) {
             b.lugar(self.n);
         }
-        self.dichos.push(Dicho { id: self.n, texto: String::new(), voz, pregunta: false, callado: false, cerrado: false });
+        self.dichos.push(Dicho { id: self.n, texto: String::new(), voz, pregunta: false, callado: false, saluda: false, cerrado: false });
         self.n
     }
     fn decir_en(&mut self, id: u32, f: &str) {
@@ -949,6 +1036,12 @@ impl Che {
             if r.callada || r.cortada {
                 if let Some(por) = mal {
                     anotar(format!("la cabeza de Che falló: {}", corto(&por, 160)));
+                } else if r.n == self.saludo.piensa && !r.cortada {
+                    self.n += 1;
+                    if let Some(t) = self.saludo.penso(&r.junta, self.n) {
+                        self.cable.mandar(&cosa! { "que" => "di", "id" => self.n, "voz" => "", "texto" => t });
+                        self.cable.mandar(&cosa! { "que" => "dicho", "id" => self.n });
+                    }
                 }
                 self.a_medias(r);
             } else if r.firme {

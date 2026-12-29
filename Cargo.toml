@@ -1,7 +1,7 @@
 # La isla: una barra para Windows dibujada en la placa. Sólo entra lo que publica Microsoft: nada de terceros en el exe.
 [package]
 name = "isla"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2024"
 rust-version = "1.101"
 license = "MIT"

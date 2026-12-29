@@ -2,7 +2,7 @@
 //! su voz salen del servicio de Che, por el mismo cable que usa el teléfono. Se prende al llamarlo. No sabe de pantallas: cuenta lo que pasa y otro lo dibuja.
 use crate::config::config;
 use crate::cosa;
-use crate::json::Json;
+use crate::json::{Json, de_base64};
 use crate::util::{ahora, anotar, datos};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -21,6 +21,8 @@ mod oreja;
 mod palabras;
 mod puerta;
 mod sabe;
+mod saludo;
+pub use palabras::llama;
 
 /// Todo lo que pasa llega acá y se atiende de a uno: la charla entera es de un solo hilo, y nadie espera a nadie.
 pub enum Ev {
@@ -34,8 +36,8 @@ pub enum Ev {
     Hecho(u32, usize, String, Option<String>),
     /// Lo que hay que mostrarle, y de qué respuesta.
     Fotos(u32, Vec<Json>),
-    /// Veinte milésimas de micrófono, y de qué vez que se abrió.
-    Cuadro(u32, Vec<i16>),
+    /// Veinte milésimas de micrófono: de qué vez que se abrió, y a qué hora sonaron.
+    Cuadro(u32, u64, Vec<i16>),
     Sordo(u32, String),
     Escribe(u32, escriba::Llega),
     Boca(boca::Paso),
@@ -45,8 +47,11 @@ pub enum Ev {
 pub enum Orden {
     /// Que vaya abriendo la cabeza y el cable. No oye.
     Preparar,
-    /// Empieza la charla, oyendo o por escrito. El número lo pone quien llama, y vuelve cuando la charla termina. `che`: lo llamó diciendo «che», y se le contesta como si lo hubiera dicho recién.
-    Llamar { oye: bool, n: u32, che: bool },
+    /// Empieza la charla, oyendo o por escrito. El número lo pone quien llama, y vuelve cuando la charla termina. `che`: a qué hora terminó de decir «che», si lo llamó así. Lo que siga va con
+    /// eso, y si no sigue nada se lo saluda.
+    Llamar { oye: bool, n: u32, che: u64 },
+    /// Lo que oye el micrófono que oyó su nombre, y a qué hora sonó lo último: hasta que termine lo primero que dice, se lo sigue por ahí.
+    Son(Vec<i16>, u64),
     Texto(String),
     Oye(bool),
     /// Si está adelante, o quedó en la esquina.
@@ -83,7 +88,7 @@ fn azar(letras: usize) -> String {
 
 /// `dice` recibe lo que pasa. `suyo {t, fin}`: lo que uno va diciendo, y si ya salió. `che {id, t, van}`: lo que él dice, y cuántas letras se oyeron. `nivel {v, e}`: qué tan fuerte suena, y si
 /// oye (0), piensa (1) o habla (2). `muestra {id, fotos}`: una foto o varias juntas, cada una con su archivo (`ruta`), lo que mide (`an`, `al`) y qué es (`pie`). `oye {si}`: si el micrófono
-/// está abierto. `dice {t}`: algo que no lo dice Che. `cerro`. `despues {quien, t, hilo, fotos}`: contestaron con la charla cerrada. `antes {charlas}`: las que ya tuvieron, de la más vieja a la
+/// está abierto. `devuelve`: no hace falta que le pasen más `son`. `dice {t}`: algo que no lo dice Che. `cerro`. `despues {quien, t, hilo, fotos}`: contestaron con la charla cerrada. `antes {charlas}`: las que ya tuvieron, de la más vieja a la
 /// última. `salio`.
 pub fn prender(dice: impl Fn(Json) + Send + 'static) -> Sender<Ev> {
     let (entra, sale) = channel();
@@ -121,7 +126,8 @@ pub fn suelto() {
             let d = Json::leer(&l).unwrap_or_default();
             let o = match d.en("que").texto() {
                 "preparar" => Orden::Preparar,
-                "llamar" => Orden::Llamar { oye: d.en("oye").si(), n: d.en("n").num().unwrap_or(0.) as u32, che: d.en("che").si() },
+                "llamar" => Orden::Llamar { oye: d.en("oye").si(), n: d.en("n").num().unwrap_or(0.) as u32, che: d.en("che").num().unwrap_or(0.) as u64 },
+                "son" => Orden::Son(de_base64(d.en("b").texto()).chunks_exact(2).map(|x| i16::from_le_bytes([x[0], x[1]])).collect(), d.en("t").num().unwrap_or(0.) as u64),
                 "texto" => Orden::Texto(d.en("t").texto().into()),
                 "oye" => Orden::Oye(d.en("si").si()),
                 "grande" => Orden::Grande(d.en("si").si()),

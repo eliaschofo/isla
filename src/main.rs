@@ -41,6 +41,7 @@ mod procesos;
 mod puerta;
 mod red;
 mod rollo;
+mod salida;
 mod sistema;
 mod sitios;
 mod t3;
@@ -500,6 +501,7 @@ impl Isla {
         agentes::esconder_las_que_volvieron();
         agentes::primera();
         agentes::globos().into_iter().for_each(|h| self.dentro_de(500, move |i| i.mirar_cartel(h, ahora() - 500)));
+        self.c.buscar(); // puede haber quedado abierta y guardada
         self.juntar();
         self.empezar_avisos();
         codigos::empezar();
@@ -534,6 +536,7 @@ impl Isla {
         medidas::empezar();
         musica::empezar();
         nombre::empezar();
+        salida::empezar();
         equipo::leer(true);
         catalogo::refrescar();
         aparte(agenda::leer);

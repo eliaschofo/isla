@@ -11,6 +11,7 @@ const CASOS: &[Caso] = &[
     ("2-codigos", |i| i.ensayar_avisos("codigos")),
     ("3-en-curso", |i| i.ensayar_avisos("en-curso")),
     ("3-abriendo", |i| i.ensayar_avisos("abriendo")),
+    ("3-auriculares", |i| i.ensayar_avisos("auriculares")),
     ("4-abierta", |i| {
         i.b.abierta = true;
         i.ensayar_avisos("abierta");
@@ -18,6 +19,20 @@ const CASOS: &[Caso] = &[
     ("4-musica-nada", |i| {
         i.b.abierta = true;
         i.discos = vec![Arc::new(musica::sin_abrir())];
+    }),
+    ("4-musica-cerrado", |i| {
+        i.b.abierta = true;
+        i.discos = vec![];
+    }),
+    ("4-musica-colgada", |i| {
+        i.b.abierta = true;
+        i.discos = musica::de_muestra();
+        i.ensayar_colgada(true, 1);
+    }),
+    ("4-musica-viene", |i| {
+        i.b.abierta = true;
+        i.discos = musica::de_muestra();
+        i.ensayar_colgada(true, 0);
     }),
     ("4-musica-otras", |i| {
         i.b.abierta = true;
@@ -92,9 +107,12 @@ const CASOS: &[Caso] = &[
     ("che-llama", |i| i.ensayar_che("llama")),
     ("che-piensa", |i| i.ensayar_che("piensa")),
     ("che-contesta", |i| i.ensayar_che("contesta")),
-    ("che-contesta-oscuro", |i| i.ensayar_che("contesta-oscuro")),
     ("che-charla", |i| i.ensayar_che("charla")),
     ("che-encima", |i| i.ensayar_che("encima")),
+    ("che-corrida", |i| i.ensayar_che("corrida")),
+    ("che-corrida-apenas", |i| i.ensayar_che("corrida-apenas")),
+    ("che-corrida-arriba", |i| i.ensayar_che("corrida-arriba")),
+    ("che-corrida-fotos", |i| i.ensayar_che("corrida, con fotos")),
     ("che-escribe", |i| i.ensayar_che("escribe")),
     ("che-entera", |i| i.ensayar_che("entera")),
     ("avisos-se-lo-lleva", |i| i.ensayar_avisos("se-lo-lleva")),
@@ -163,6 +181,7 @@ pub fn sacar(carpeta: &str, filtro: &str) {
         retratar(&format!("{carpeta}\\{nombre}.png"));
         con(|i| {
             i.ver_procesos(false);
+            i.ensayar_colgada(false, 0);
             i.cerrar_lupa(false);
             (i.h, i.q, i.e, i.d) = Default::default();
             [RINCON, CHE, ESQUINA, FOTO].into_iter().for_each(|v| i.ensuciar(v));

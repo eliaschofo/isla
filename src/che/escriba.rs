@@ -11,7 +11,8 @@ use windows::Win32::Networking::WinHttp::*;
 use windows::core::*;
 
 pub enum Llega {
-    Abrio,
+    /// Se abrió una conexión, y cuántas frases de las que oyó ya se habían dado por dichas: ésas por acá no van.
+    Abrio(u32),
     Cosa(Json),
     Cerro,
     /// No es la red: la llave, el cupo o lo que se pidió. Insistir no lo arregla.
@@ -19,15 +20,14 @@ pub enum Llega {
 }
 enum Manda {
     Sonido(Vec<i16>),
-    /// Eso ya salió, o no iba: lo que diga ahora es otra frase.
-    Tramo,
+    /// Eso ya salió, o no iba: lo que diga ahora es otra frase. Y si había oído algo de ésa.
+    Tramo(bool),
     /// Ésta no contesta: que abra otra.
     Otra,
 }
 
-/// Cuánto hace que calló: se lo apura; con ruido, ya no se le manda lo que suena; y no se le manda más nada. Recién abierto, un rato va todo.
+/// Cuánto hace que calló: se lo apura, y no se le manda más nada. Recién abierto, un rato va todo.
 const GOLPE: u64 = 160;
-const MUTIS: u64 = 240;
 const CALLA: u64 = 1200;
 const TEMPRANO: u64 = 2000;
 /// De a veinte milésimas: lo que va de antes de que empiece a hablar, y la frase más larga que se guarda.
@@ -43,6 +43,7 @@ const SEGURO: f64 = 0.6;
 
 pub struct Escriba {
     manda: Sender<Manda>,
+    /// Cuándo sonó lo primero que oyó.
     abrio: u64,
     // la conexión
     via: u32,
@@ -64,7 +65,8 @@ pub struct Escriba {
     va: String,
     /// Las dos primeras veces todavía oyó muy poco y pone cualquier cosa.
     van: u32,
-    /// Cierres que se le pidieron y no contestó: lo que llega antes todavía es de la frase vieja.
+    /// Las frases que se dieron por dichas, y las que todavía no contestó: lo que llega antes de eso es de la vieja.
+    dichas: u32,
     callan: u32,
     cerre: u64,
     completa: Option<u32>,
@@ -76,9 +78,18 @@ impl Escriba {
         let (manda, faltan) = channel();
         let pide = format!("/v1/speech-to-text/realtime?model_id=scribe_v3_live&audio_format=pcm_{HZ}&language_code=es{}", palabras(nombres));
         hilo("escriba", move || llevar(&pide, faltan, avisa));
+        Escriba::nueva(manda)
+    }
+    /// Una que no llama a nadie, y lo que le hubiera mandado.
+    #[cfg(test)]
+    pub fn de_prueba() -> (Escriba, impl FnMut() -> Vec<Vec<i16>>) {
+        let (manda, faltan) = channel();
+        (Escriba::nueva(manda), move || faltan.try_iter().filter_map(|m| if let Manda::Sonido(s) = m { Some(s) } else { None }).collect())
+    }
+    fn nueva(manda: Sender<Manda>) -> Escriba {
         Escriba {
             manda,
-            abrio: ahora(),
+            abrio: 0,
             via: 0,
             sirve: false,
             oyo: 0,
@@ -94,6 +105,7 @@ impl Escriba {
             cerrado: String::new(),
             va: String::new(),
             van: 0,
+            dichas: 0,
             callan: 0,
             cerre: 0,
             completa: None,
@@ -119,9 +131,11 @@ impl Escriba {
         _ = self.manda.send(Manda::Sonido(s));
     }
 
-    /// Cada veinte milésimas, del micrófono. `voz`: la última vez que se lo oyó. Con ruido, apenas calla va silencio en lugar de lo que diga la tele.
-    pub fn oye(&mut self, b: Vec<i16>, voz: u64, ruido: bool) {
-        let ya = ahora();
+    /// Cada veinte milésimas de micrófono, que sonaron a las `ya`. `voz`: la última vez que se lo oyó. `mutis`: si hay ruido, cuánto después de que calla va silencio en lugar de lo que suena.
+    pub fn oye(&mut self, b: Vec<i16>, voz: u64, mutis: Option<u64>, ya: u64) {
+        if self.abrio == 0 {
+            self.abrio = ya;
+        }
         let (callado, nada) = (ya.saturating_sub(voz), voz < self.abrio); // recién abierto no se sabe qué es voz y qué es fondo: va todo
         self.recien.push_back(b.clone());
         if self.recien.len() > ANTES {
@@ -136,7 +150,7 @@ impl Escriba {
                 }
             }
             if !std::mem::replace(&mut self.pasa, true) {
-                let n = self.sueltas.min(if ruido { CON_RUIDO } else { ANTES }).min(self.recien.len());
+                let n = self.sueltas.min(if mutis.is_some() { CON_RUIDO } else { ANTES }).min(self.recien.len());
                 let antes: Vec<i16> = self.recien.iter().skip(self.recien.len() - n).take(n - 1).flatten().copied().collect();
                 self.mandar(antes);
             }
@@ -147,10 +161,10 @@ impl Escriba {
             return;
         }
         self.sueltas = 0;
-        self.mandar(if ruido && !nada && callado >= MUTIS { vec![0; PASO] } else { b });
+        self.mandar(if !nada && mutis.is_some_and(|m| callado >= m) { vec![0; PASO] } else { b });
         if !nada && callado >= GOLPE && !self.ya_golpeo {
             self.ya_golpeo = true;
-            self.golpeo = Some((ya, self.episodio));
+            self.golpeo = Some((ahora(), self.episodio));
             self.mandar(vec![0; SILENCIO]);
         }
     }
@@ -169,10 +183,11 @@ impl Escriba {
     }
 
     pub fn tramo(&mut self) {
-        if std::mem::take(&mut self.hay) {
-            (self.callan, self.cerre) = (self.callan + 1, ahora());
+        let hay = std::mem::take(&mut self.hay);
+        if hay {
+            (self.dichas, self.callan, self.cerre) = (self.dichas + 1, self.callan + 1, ahora());
         }
-        _ = self.manda.send(Manda::Tramo);
+        _ = self.manda.send(Manda::Tramo(hay));
         (self.pasa, self.van, self.completa, self.fin) = (false, 0, None, None);
         self.sueltas = (self.sueltas + CON_RUIDO).min(self.recien.len()); // por si justo empezó a decir otra cosa
         for t in [&mut self.cerrado, &mut self.va, &mut self.texto] {
@@ -184,8 +199,8 @@ impl Escriba {
     pub fn llego(&mut self, via: u32, que: Llega) -> bool {
         let ya = ahora();
         let d = match que {
-            Llega::Abrio => {
-                (self.via, self.sirve, self.callan, self.van) = (via, false, 0, 0);
+            Llega::Abrio(ya) => {
+                (self.via, self.sirve, self.callan, self.van) = (via, false, self.dichas - ya, 0);
                 self.cerrado.clear();
                 self.va.clear();
                 return false;
@@ -365,7 +380,7 @@ fn llevar(pide: &str, faltan: Receiver<Manda>, avisa: Sender<Ev>) {
         _ = avisa.send(Ev::Escribe(via, Llega::NoQuiere));
     };
     let mut frase: Vec<i16> = vec![];
-    let mut falla = 0;
+    let (mut falla, mut dichas) = (0, 0);
     for via in 1.. {
         if falla > 0 {
             std::thread::sleep(Duration::from_millis([300, 300, 2000, 2000, 15_000][falla.min(5) - 1]));
@@ -380,7 +395,10 @@ fn llevar(pide: &str, faltan: Receiver<Manda>, avisa: Sender<Ev>) {
                 loop {
                     match faltan.try_recv() {
                         Ok(Manda::Sonido(s)) => frase.extend(s),
-                        Ok(Manda::Tramo) => frase.clear(),
+                        Ok(Manda::Tramo(hay)) => {
+                            dichas += hay as u32;
+                            frase.clear()
+                        }
                         Ok(Manda::Otra) => {}
                         Err(std::sync::mpsc::TryRecvError::Empty) => break,
                         Err(_) => return,
@@ -389,7 +407,20 @@ fn llevar(pide: &str, faltan: Receiver<Manda>, avisa: Sender<Ev>) {
                 continue;
             }
         };
-        _ = avisa.send(Ev::Escribe(via, Llega::Abrio));
+        // Lo que se juntó mientras abría. Si ya salió, no hace falta que lo escriba: llegaría como si lo dijera de nuevo.
+        loop {
+            match faltan.try_recv() {
+                Ok(Manda::Sonido(s)) => frase.extend(s),
+                Ok(Manda::Tramo(hay)) => {
+                    dichas += hay as u32;
+                    frase.clear()
+                }
+                Ok(Manda::Otra) => {}
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(_) => return v.cerrar(),
+            }
+        }
+        _ = avisa.send(Ev::Escribe(via, Llega::Abrio(dichas)));
         let (lee, avisa_lee) = (v.clone(), avisa.clone());
         hilo("escriba, lee", move || {
             while let Some(d) = lee.leer() {
@@ -419,8 +450,9 @@ fn llevar(pide: &str, faltan: Receiver<Manda>, avisa: Sender<Ev>) {
                     frase.extend(s);
                     // Lo que haya llegado junto, va junto.
                 }
-                Some(Manda::Tramo) => {
-                    if van > 0 {
+                Some(Manda::Tramo(hay)) => {
+                    if hay {
+                        dichas += 1;
                         anda = v.sonido(&[0; SILENCIO], true); // con menos de tres décimas para cerrar, se enoja y corta
                         dado = ahora();
                     }

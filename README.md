@@ -14,7 +14,7 @@ Una barra para Windows 11 hecha de islitas sueltas. No se ve nada hasta que llev
 - **Lo que suena.** La tapa, el tema y por dónde va, de un programa o de una página. Con el mouse encima suben los otros lados donde hay música, también en pausa.
 - **Mandos.** Wi-Fi, Bluetooth, volumen, brillo y luz nocturna. La hora, para apagar.
 - **Procesos.** Lo que está abierto, junto por programa, del que más memoria usa al que menos. Desde ahí se cierra o se termina. Cuánto trabaja la placa de video se ve sólo si es NVIDIA.
-- **Avisos.** Lo último que las apps dejaron en Windows, y lo que te quiera pedir un programa tuyo.
+- **Avisos.** Lo último que las apps dejaron en Windows, y lo que te quiera pedir un programa tuyo. Cuando un auricular sin cable ya puede sonar, lo dice un momento y se va.
 
 ![La lupa abierta, con las apps, las carpetas y lo último que se usó](docs/lupa.webp)
 
@@ -73,11 +73,11 @@ Sin `config.json` y sin un programa tuyo que le hable, nada. La búsqueda en la 
 - **La temperatura** le manda a [Open-Meteo](https://open-meteo.com) tu ubicación con un decimal.
 - **Un código de ingreso** hace que le pida a Google el ícono del sitio que lo mandó, la primera vez.
 - **Che** manda lo que hablás a ElevenLabs para pasarlo a texto, junto con los nombres que tu servicio quiera que escriba bien. Apenas se abre le pasa a Claude lo que ese servicio tenga a mano y lo que hablaron antes, así contesta sin demora. Claude puede buscar en la web sin preguntarte.
-- **Abrirlo diciendo «che»** se resuelve en tu PC. Hasta que lo decís no sale nada de lo que oye.
+- **Abrirlo diciendo «che»** se resuelve en tu PC. Hasta que lo decís no sale nada de lo que oye. Ahí empieza la charla, desde esa misma palabra.
 
 No hay estadísticas ni cuentas.
 
-Para mostrar lo tuyo lee de Windows tus notificaciones, qué programas abrís más y lo último que usaste. En su carpeta `datos` guarda los nombres de tus archivos, para encontrarlos al instante, tus citas, un registro de lo que le pasó, lo que le dejaste escrito a Che sin mandar y la charla hasta que su servicio la recibe. En el registro no va lo que escribís ni lo que copiás. Los códigos viven unos minutos en memoria.
+Para mostrar lo tuyo lee de Windows tus notificaciones, qué programas abrís más y lo último que usaste. En su carpeta `datos` guarda los nombres de tus archivos, para encontrarlos al instante, tus citas, un registro de lo que le pasó, lo que le dejaste escrito a Che sin mandar, su próximo saludo y la charla hasta que su servicio la recibe. En el registro no va lo que escribís ni lo que copiás. Los códigos viven unos minutos en memoria.
 
 Abre una puerta en `127.0.0.1:4796` para tus programas. Rechaza lo que venga de una página, pero no distingue un programa de otro.
 

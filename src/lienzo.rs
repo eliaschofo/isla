@@ -40,10 +40,6 @@ pub enum Cosa {
     /// Una línea de este ancho, por adentro del marco.
     Borde(Marco, f32, Tinta, f32),
     Texto(f32, f32, Rc<Hecha>, Tinta),
-    /// Lo que va atrás de un texto que flota: él mismo en tres vueltas a su alrededor, cada una más lejos y más suave. Corre lo que haya abajo sin una sombra grande.
-    Halo(f32, f32, Rc<Hecha>, Tinta),
-    /// Atrás de un renglón que flota: una mancha sin borde.
-    Niebla(Marco, Tinta),
     /// La foto llena el marco y lo que sobra se recorta.
     Foto(Marco, f32, Arc<Foto>, f32),
     /// Va de un color al otro, de arriba abajo: cada uno con su lugar, de 0 a 1.
@@ -70,8 +66,6 @@ impl Cosa {
             Cosa::Caja(a, r, t) => (m(a), h.write_u32(r.to_bits()), h.write_u32(t.0), h.write_u8(2)).3,
             Cosa::Borde(a, r, t, g) => (m(a), h.write_u32(r.to_bits()), h.write_u32(t.0), h.write_u32(g.to_bits()), h.write_u8(3)).4,
             Cosa::Texto(x, y, s, t) => (h.write_u32(x.to_bits()), h.write_u32(y.to_bits()), h.write_u64(s.firma), h.write_u32(t.0), h.write_u8(4)).4,
-            Cosa::Halo(x, y, s, t) => (h.write_u32(x.to_bits()), h.write_u32(y.to_bits()), h.write_u64(s.firma), h.write_u32(t.0), h.write_u8(14)).4,
-            Cosa::Niebla(a, t) => (m(a), h.write_u32(t.0), h.write_u8(15)).2,
             Cosa::Foto(a, r, f, al) => (m(a), h.write_u32(r.to_bits()), h.write_u64(f.id), h.write_u32(al.to_bits()), h.write_u8(5)).4,
             Cosa::Velo(a, v) => (m(a), v.iter().for_each(|p| (h.write_u32(p.0.to_bits()), h.write_u32(p.1.0)).1), h.write_u8(6)).2,
             Cosa::Recorte(a, r) => (m(a), h.write_u32(r.to_bits()), h.write_u8(7)).2,
@@ -403,26 +397,13 @@ pub fn pintar(p: &Placa, dc: &ID2D1DeviceContext, base: &Matrix3x2, k: f32, aire
             match c {
                 Cosa::Sombra(m, r) => {
                     if let Ok(s) = p.sombra(*r, k) {
-                        nueve(dc, &s, &m.corrido(0., 4.), DESENFOQUE, *r, 1.);
-                    }
-                }
-                Cosa::Niebla(m, t) => {
-                    if let Ok(s) = p.niebla(*t, k) {
-                        nueve(dc, &s, m, NIEBLA, 0., (t.0 >> 24) as f32 / 255.);
+                        nueve(dc, &s, &m.corrido(0., 4.), *r);
                     }
                 }
                 Cosa::Caja(m, 0., t) => dc.FillRectangle(&m.a_d2d(), tinta(*t)),
                 Cosa::Caja(m, r, t) => dc.FillRoundedRectangle(&redonda(m, r.min(m.w / 2.).min(m.h / 2.)), tinta(*t)),
                 Cosa::Borde(m, r, t, g) => dc.DrawRoundedRectangle(&redonda(&m.con(-g / 2.), (r.min(m.w / 2.).min(m.h / 2.) - g / 2.).max(0.)), tinta(*t), *g, None),
                 Cosa::Texto(x, y, h, t) => dc.DrawTextLayout(Vector2 { x: *x, y: *y }, &h.puesta, tinta(*t), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT),
-                Cosa::Halo(x, y, h, t) => {
-                    for (r, a) in [(1., 0.5), (2., 0.35), (4., 0.15)] {
-                        for i in 0..8 {
-                            let (s, c) = (i as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
-                            dc.DrawTextLayout(Vector2 { x: x + r * c, y: y + r * s }, &h.puesta, tinta(t.al(a)), D2D1_DRAW_TEXT_OPTIONS_NONE);
-                        }
-                    }
-                }
                 Cosa::Foto(m, r, f, a) => {
                     let Some(b) = p.subida(f) else { continue };
                     let (w, h) = (f.w as f32, f.h as f32);
@@ -524,8 +505,9 @@ fn degrade(dc: &ID2D1DeviceContext, pasos: &[(f32, Tinta)], a: (f32, f32), b: (f
 }
 
 /// La sombra en nueve pedazos: las esquinas van como son y el resto se estira.
-unsafe fn nueve(dc: &ID2D1DeviceContext, s: &ID2D1Bitmap1, m: &Marco, borde: f32, radio: f32, alfa: f32) {
+unsafe fn nueve(dc: &ID2D1DeviceContext, s: &ID2D1Bitmap1, m: &Marco, radio: f32) {
     unsafe {
+        let borde = DESENFOQUE;
         let esquina = borde + radio.max(borde);
         let lado = s.GetSize().width;
         let e = lado / (2. * esquina + 1.); // con la pantalla agrandada la sombra viene hecha a ese tamaño
@@ -541,7 +523,7 @@ unsafe fn nueve(dc: &ID2D1DeviceContext, s: &ID2D1Bitmap1, m: &Marco, borde: f32
                 let a = D2D_RECT_F { left: fx[i], top: fy[j], right: fx[i + 1], bottom: fy[j + 1] };
                 if a.right > a.left && a.bottom > a.top {
                     let de = D2D_RECT_F { left: tx[i], top: ty[j], right: tx[i + 1], bottom: ty[j + 1] };
-                    dc.DrawBitmap(s, Some(&a), alfa, D2D1_INTERPOLATION_MODE_LINEAR, Some(&de), None);
+                    dc.DrawBitmap(s, Some(&a), 1., D2D1_INTERPOLATION_MODE_LINEAR, Some(&de), None);
                 }
             }
         }

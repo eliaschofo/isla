@@ -305,22 +305,9 @@ impl Placa {
         if let Some(x) = self.sombras.borrow().iter().find(|x| (x.0, x.1) == clave) {
             return Ok(x.2.clone());
         }
-        let (lado, px) = sombreado(radio * k, DESENFOQUE * k, Tinta(0x66000000));
+        let (lado, px) = sombreado(radio * k, DESENFOQUE * k);
         let b = self.imagen(lado, lado, &px)?;
         self.sombras.borrow_mut().push((clave.0, clave.1, b.clone()));
-        Ok(b)
-    }
-    /// Lo mismo, de un color entero y sin puntas. El color cambia con lo que haya en la pantalla: queda guardado el último.
-    pub fn niebla(&self, t: Tinta, k: f32) -> Result<ID2D1Bitmap1> {
-        let clave = (t.0 | 0xFF << 24, k.to_bits());
-        if let Some(x) = self.sombras.borrow().iter().find(|x| (x.0, x.1) == clave) {
-            return Ok(x.2.clone());
-        }
-        let (lado, px) = sombreado(0., NIEBLA * k, Tinta(clave.0));
-        let b = self.imagen(lado, lado, &px)?;
-        let mut hay = self.sombras.borrow_mut();
-        hay.retain(|x| x.0 >> 24 != 0xFF);
-        hay.push((clave.0, clave.1, b.clone()));
         Ok(b)
     }
 
@@ -477,10 +464,9 @@ pub fn dispositivo(mas: D3D11_CREATE_DEVICE_FLAG) -> Result<ID3D11Device> {
 }
 
 pub const DESENFOQUE: f32 = 18.;
-pub const NIEBLA: f32 = 24.;
 
 /// Los puntos de una sombra: el cuadrado más chico que tiene las cuatro esquinas y un punto para estirar en el medio.
-fn sombreado(radio: f32, desenfoque: f32, t: Tinta) -> (u32, Vec<u8>) {
+fn sombreado(radio: f32, desenfoque: f32) -> (u32, Vec<u8>) {
     let (borde, r) = (desenfoque.ceil(), radio);
     let lado = (2. * (borde + r.max(borde)) + 1.) as usize;
     let mitad = lado as f32 / 2. - borde;
@@ -511,8 +497,7 @@ fn sombreado(radio: f32, desenfoque: f32, t: Tinta) -> (u32, Vec<u8>) {
             std::mem::swap(&mut a, &mut b);
         }
     }
-    let (c, alfa) = ([t.0 & 255, t.0 >> 8 & 255, t.0 >> 16 & 255].map(|x| x as f32), (t.0 >> 24) as f32);
-    (lado as u32, a.iter().map(|v| v.clamp(0., 1.) * alfa).flat_map(|a| [c[0] * a / 255., c[1] * a / 255., c[2] * a / 255., a].map(|x| x.round() as u8)).collect())
+    (lado as u32, a.iter().flat_map(|v| [0, 0, 0, (v * 0.4 * 255.).round() as u8]).collect())
 }
 
 /// Algo que se dibuja solo, como un video: la pieza muestra esta cadena, estirada a su tamaño. Con el mismo número es la misma.

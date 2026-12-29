@@ -1,6 +1,6 @@
 //! Lo que suena, esté donde esté: un programa o una página en esta PC, el celular si hay uno que lo cuente, y otras compus (`musica.otras`). Van
-//! todos, en orden: el primero es el de la pastilla y los demás suben de ella. El programa de siempre (`musica.siempre`) está aunque esté cerrado:
-//! queda con el último tema, y de ahí se lo abre.
+//! todos, en orden: el primero es el de la pastilla y los demás suben de ella. El programa de siempre (`musica.siempre`) está mientras esté abierto,
+//! aunque no tenga nada puesto; cerrado es un ícono más de la barra.
 use crate::agentes;
 use crate::celu;
 use crate::config::config;
@@ -131,7 +131,7 @@ impl Disco {
     pub fn firma(&self) -> u64 {
         firma_de(&(self.fuente(), &self.tema, &self.quien))
     }
-    /// Si ese botón le sirve. Con el programa de siempre cerrado, el de seguir lo abre.
+    /// Si ese botón le sirve. Con el programa de siempre abierto y sin nada puesto, el de seguir le pide lo último.
     pub fn puede(&self, b: Boton) -> bool {
         match b {
             Boton::Ir => match self.donde {
@@ -151,6 +151,10 @@ impl Disco {
     /// El mismo tema, donde quedó, sin nadie que lo toque.
     fn cerrado(&self) -> Disco {
         Disco { sesion: None, puede: Puede::default(), ..if self.suena { self.al_reves() } else { self.clone() } }
+    }
+    /// Lo que vuelve a la fila cuando ya no queda ninguno: el dibujo de su programa.
+    pub fn sin_tapa(&self) -> Disco {
+        Disco { tapa: None, tinta: None, ..self.cerrado() }
     }
     /// Si no es acá, dónde: el dibujo del aparato, y cómo se lo nombra.
     pub fn aparato(&self) -> &'static str {
@@ -189,7 +193,7 @@ pub fn siempre() -> &'static str {
     config("musica.siempre").texto()
 }
 
-/// El de siempre cuando todavía no se sabe qué tenía puesto: su nombre y nada más.
+/// El de siempre sin nada puesto: su nombre y nada más.
 pub fn sin_abrir() -> Disco {
     Disco { app: siempre().into(), tema: nombre_de(&format!("{TIENDA}{}", siempre())), ..Default::default() }
 }
@@ -235,7 +239,7 @@ fn enganchar() {
     buscar();
 }
 
-/// Los que hay, en orden. Un rato después de callarse se van; el de siempre se queda.
+/// Los que hay, en orden. Un rato después de callarse se van; el de siempre se queda mientras esté abierto, y eso lo sabe la barra.
 pub fn elegir() {
     let son = en_orden(&SABE.lock().unwrap().hay, hora());
     avisar(|i| i.suena(son));
@@ -295,7 +299,7 @@ fn buscar() {
         let antes = {
             let mut s = SABE.lock().unwrap();
             s.hay.retain(|d| d.donde != Donde::Aca || apps.contains(&d.app) || d.de_siempre());
-            s.hay.iter_mut().filter(|d| d.atiende() && d.de_siempre() && !apps.contains(&d.app)).for_each(|d| *d = Arc::new(d.cerrado()));
+            s.hay.iter_mut().filter(|d| d.atiende() && d.de_siempre() && !apps.contains(&d.app)).for_each(|d| *d = Arc::new(sin_abrir()));
             std::mem::replace(&mut s.oidas, oidas)
         };
         for (s, [a, b, c]) in antes {
@@ -357,6 +361,10 @@ fn es_musica(app: &str, navegador: bool, d: &Disco) -> bool {
     let firmado = !d.quien.is_empty() && !es_un_sitio(&d.quien);
     !d.tema.is_empty() && if navegador { firmado && !suelto } else { !AJENAS.iter().any(|x| app.contains(x)) && (firmado || d.quien.is_empty() && d.dura >= 60.) }
 }
+/// Todavía no dice qué es. Al abrir, el de siempre se presenta un momento con su dirección.
+fn sin_nombre(d: &Disco) -> bool {
+    d.tema.is_empty() || es_un_sitio(&d.tema) && (d.quien.is_empty() || es_un_sitio(&d.quien))
+}
 fn es_un_sitio(quien: &str) -> bool {
     let q = quien.to_lowercase();
     let fin = q.rsplit('.').next().unwrap_or("");
@@ -406,7 +414,7 @@ fn leer(s: &Sesion, por: Por) {
                 }
             }
         }
-        if si && d.tema.is_empty() {
+        if si && sin_nombre(&d) {
             if let Some(e) = era.filter(|_| !d.suena) {
                 poner(&yo, Some(e.cerrado()));
             }
@@ -710,6 +718,12 @@ mod pruebas {
         assert!(!es("chrome", true, "Instagram", "www.instagram.com", 30.) && !es("chrome", true, "Un reel", "Alguien", 20.) && !es("msedge", true, "Una página", "", 300.) && !es("chrome", true, "Banco", "127.0.0.1:8799", 0.));
         assert!(es("spotify.exe", false, "Un tema", "Una banda", 40.) && es("vlc.exe", false, "recital.mkv", "", 3_000.));
         assert!(!es("vlc.exe", false, "aviso.wav", "", 3.) && !es("5319275a.whatsappdesktop_cv1g1gvanyjgm!app", false, "Mensaje de voz", "Alguien", 90.) && !es("algo", false, "", "Una banda", 200.));
+    }
+    #[test]
+    fn el_que_todavia_no_dice_que_es() {
+        let sin = |tema: &str, quien: &str| sin_nombre(&Disco { tema: tema.into(), quien: quien.into(), ..Default::default() });
+        assert!(sin("", "") && sin("un.sitio.com", "") && sin("un.sitio.com", "un.sitio.com"));
+        assert!(!sin("Un tema", "") && !sin("Un tema", "Una banda") && !sin("algo.fm", "Una banda"));
     }
     #[test]
     fn invitados() {

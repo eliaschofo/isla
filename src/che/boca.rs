@@ -1,6 +1,7 @@
 //! Lo que se oye. Un solo caño de sonido abierto mientras dura la charla: la voz empieza apenas llega y se calla al toque.
 use super::estira::Estira;
 use super::*;
+use crate::salida;
 use std::collections::VecDeque;
 use windows::Win32::Media::Audio::*;
 use windows::core::*;
@@ -141,7 +142,9 @@ fn dar(d: &Mutex<Adentro>, avisa: &Sender<Ev>, sale: &mut [f32]) {
 unsafe fn sonar(d: &Mutex<Adentro>, avisa: &Sender<Ev>) -> Result<()> {
     unsafe {
         let cuales: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-        let c: IAudioClient2 = cuales.GetDefaultAudioEndpoint(eRender, eConsole)?.Activate(CLSCTX_ALL, None)?;
+        let otra = salida::Otra::desde_ahora(&cuales)?;
+        let por = cuales.GetDefaultAudioEndpoint(eRender, eConsole)?;
+        let c: IAudioClient2 = por.Activate(CLSCTX_ALL, None)?;
         c.SetClientProperties(&AudioClientProperties { cbSize: size_of::<AudioClientProperties>() as u32, eCategory: AudioCategory_Communications, ..Default::default() })?;
         let f = WAVEFORMATEX { wFormatTag: 3, nChannels: 1, nSamplesPerSec: HZ, nAvgBytesPerSec: HZ * 4, nBlockAlign: 4, wBitsPerSample: 32, cbSize: 0 }; // 3: con coma
         c.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY | AUDCLNT_STREAMFLAGS_EVENTCALLBACK, 400_000, 0, &f, None)?;
@@ -149,7 +152,8 @@ unsafe fn sonar(d: &Mutex<Adentro>, avisa: &Sender<Ev>) -> Result<()> {
         c.SetEventHandle(*avisado)?;
         let (sale, entran): (IAudioRenderClient, u32) = (c.GetService()?, c.GetBufferSize()?);
         c.Start()?;
-        while !d.lock().unwrap().basta {
+        anotar(format!("la voz de Che sale por {}", salida::nombre(&por)));
+        while !otra.hay() && !d.lock().unwrap().basta {
             WaitForSingleObject(*avisado, 100);
             let n = entran.min(LISTO).saturating_sub(c.GetCurrentPadding()?);
             if n > 0 {
